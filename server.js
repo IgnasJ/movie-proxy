@@ -6,7 +6,12 @@ const zlib = require('zlib');
 const { Readable } = require('stream');
 const { execFile } = require('child_process');
 const express = require('express');
-const cheerio = require('cheerio');
+// cheerio is loaded with import() just before the server starts listening (see
+// the end of this file), not with require(): its selector parser css-what is
+// pinned to 8.x in package.json "overrides" for security fixes, and that version
+// is ESM-only. require() of an ES module needs Node 20.19+/22.12+, while the
+// import() route works on every Node the app runs on.
+let cheerio;
 
 const PORT = process.env.PORT || 3000;
 const SOURCE = (process.env.SOURCE_URL || 'https://176.97.124.32').replace(/\/$/, '');
@@ -2736,4 +2741,10 @@ app.get(['/stream', '/stream/:fname'], async (req, res) => {
 app.use((req, res) => res.status(404).send(layout('Nerasta', `
 <div class="errorbox"><h1>Puslapis nerastas</h1><a class="btn" href="/">Į pradžią</a></div>`)));
 
-app.listen(PORT, () => console.log(`movie-proxy veikia: http://localhost:${PORT}`));
+import('cheerio').then((m) => {
+  cheerio = m;
+  app.listen(PORT, () => console.log(`movie-proxy veikia: http://localhost:${PORT}`));
+}).catch((e) => {
+  console.error('Nepavyko įkelti cheerio:', e);
+  process.exit(1);
+});

@@ -77,7 +77,7 @@ npm start          # http://localhost:3000  (login: admin / pass)
 
 1. Upload the project (or connect via Git): `package.json`, `server.js`, `iptv-codec.js`, `iptv.iptv`, `public/`, `.env`.
    Do **not** upload `node_modules` — Hostinger runs `npm install` itself. On every start the app decodes `iptv.iptv` into `data/iptv.m3u`.
-2. Framework/backend: **Express**. Node version: 18, 20, 22 or 24 — all work.
+2. Framework/backend: **Express**. Node version: 20, 22 or 24 (20.18.1 or newer; Node 18 no longer works, cheerio's `undici` needs Node 20).
 3. Start command: `npm start` (entry file `server.js`).
 4. Set environment variables in the Hostinger panel (or keep the `.env` file): at minimum `AUTH_USER` and `AUTH_PASS`, plus `TMDB_API_KEY` if you want the WatchLuna source.
 5. Hostinger provides HTTPS on your domain automatically — your login credentials are then encrypted in transit.
