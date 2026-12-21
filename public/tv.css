@@ -684,7 +684,25 @@ video::cue {
 .section-title .inline-form { display: inline; }
 .section-title .more:focus { color: #fff; }
 
-/* "Tęsti žiūrėti" cards */
+/* "Tęsti žiūrėti" cards. Each sits in a wrapper with a remove button over the
+   poster corner (top left: the kind badge has the right one). */
+.cont-item { position: relative; flex: none; }
+.cont-item > .card { display: block; }   /* an <a> is inline once it is no longer the flex item */
+.cont-rm { position: absolute; top: 6px; left: 6px; margin: 0; z-index: 2; }
+.cont-x {
+  width: 1.9rem;
+  height: 1.9rem;
+  padding: 0;
+  border: 0;
+  border-radius: 50%;
+  background: rgba(0, 0, 0, 0.75);
+  color: #fff;
+  font-family: inherit;
+  font-size: 0.95rem;
+  line-height: 1;
+  cursor: pointer;
+}
+.cont-x:focus { background: #b3261e; border-radius: 50%; }
 .card .progress {
   position: absolute;
   left: 0; right: 0; bottom: 0;

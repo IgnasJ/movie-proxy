@@ -290,6 +290,35 @@
     if (first) focusOn(first);
   }
 
+  // "Tęsti žiūrėti": the ✕ on a card removes that one title. Done in place
+  // via fetch (the card disappears, the focus moves to its neighbour); falls
+  // back to a normal POST + redirect.
+  document.addEventListener('submit', function (e) {
+    var form = e.target;
+    if (!form.classList || !form.classList.contains('cont-rm') || !window.fetch) return;
+    e.preventDefault();
+    var item = closest(form, '.cont-item');
+    fetch(form.action, {
+      method: 'POST',
+      headers: { 'Accept': 'application/json', 'Content-Type': 'application/x-www-form-urlencoded' },
+      body: new URLSearchParams(new FormData(form)).toString()
+    }).then(function (r) {
+      if (!r.ok) throw new Error('remove failed');
+      var row = item.parentNode;
+      var near = item.nextElementSibling || item.previousElementSibling;
+      row.removeChild(item);
+      var target = near && near.querySelector('a.card');
+      if (!target) {
+        // that was the last one: the shelf and its heading go too
+        var head = row.previousElementSibling;
+        if (head && head.className.indexOf('section-title') !== -1) head.parentNode.removeChild(head);
+        row.parentNode.removeChild(row);
+        target = firstVisible('main .card') || firstVisible('main a');
+      }
+      if (target) focusOn(target);
+    }).catch(function () { form.submit(); });
+  });
+
   // Wishlist toggle: intercept the form submit and flip state in place via
   // fetch, so the page doesn't reload. Falls back to a normal POST + redirect
   // if fetch is unavailable or the request fails.

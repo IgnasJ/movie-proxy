@@ -1585,7 +1585,10 @@ function continueRow() {
     const sub = r.done
       ? `Baigta: ${r.ep}`
       : [r.ep, r.dur > 0 && r.pos > 0 ? `liko ${left(r.dur - r.pos)}` : ''].filter(Boolean).join(' · ');
+    // the ✕ is a sibling form (a button can't sit inside the card's <a>),
+    // laid over the poster corner; on a remote it is one press Up from the card
     return `
+  <div class="cont-item">
   <a class="card cont" href="${esc(r.done ? encodeURI(r.key) : r.play)}">
     <div class="poster">
       ${r.poster ? `<img loading="lazy" src="${esc(r.poster)}" alt="">` : `<div class="poster-ph">▶</div>`}
@@ -1594,7 +1597,12 @@ function continueRow() {
     </div>
     <div class="card-title">${esc(r.title || '')}</div>
     ${sub ? `<div class="card-sub">${esc(sub)}</div>` : ''}
-  </a>`;
+  </a>
+  <form class="cont-rm" method="post" action="/progress/remove">
+    <input type="hidden" name="key" value="${esc(r.key)}">
+    <button type="submit" class="cont-x" aria-label="Pašalinti iš sąrašo" title="Pašalinti iš sąrašo">✕</button>
+  </form>
+  </div>`;
   }).join('') + `</div>`;
 }
 
@@ -2480,6 +2488,19 @@ app.post('/progress', (req, res) => {
     persistProgress();
   }
   res.status(204).end();
+});
+
+// Drop one title from "Tęsti žiūrėti" (the ✕ on its card). Only the resume
+// record goes: the title stays marked as watched. tv.js calls this with fetch
+// and removes the card in place; without JS it is a plain POST + redirect.
+app.post('/progress/remove', (req, res) => {
+  const key = ((req.body || {}).key || '').toString();
+  if (Object.prototype.hasOwnProperty.call(progress, key)) {
+    delete progress[key];
+    persistProgress();
+  }
+  if ((req.headers.accept || '').includes('application/json')) return res.json({ ok: true });
+  res.redirect('/');
 });
 
 app.post('/progress/clear', (req, res) => {
