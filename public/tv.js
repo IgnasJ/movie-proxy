@@ -3,6 +3,15 @@
 (function () {
   'use strict';
 
+  function closest(el, sel) {
+    while (el && el.nodeType === 1) {
+      var m = el.matches || el.msMatchesSelector || el.webkitMatchesSelector;
+      if (m && m.call(el, sel)) return el;
+      el = el.parentNode;
+    }
+    return null;
+  }
+
   function focusables() {
     var els = document.querySelectorAll('a[href], button, input, [tabindex]:not([tabindex="-1"])');
     var out = [];
@@ -22,20 +31,52 @@
     var ac = center(ar);
     var best = null, bestScore = Infinity;
     var all = focusables();
+    var sideways = dir === 'left' || dir === 'right';
     for (var i = 0; i < all.length; i++) {
       if (all[i].el === active) continue;
-      var c = center(all[i].r);
+      var r = all[i].r, c = center(r);
       var dx = c.x - ac.x, dy = c.y - ac.y;
       var inDir =
         (dir === 'left' && dx < -5) || (dir === 'right' && dx > 5) ||
         (dir === 'up' && dy < -5) || (dir === 'down' && dy > 5);
       if (!inDir) continue;
-      var primary = (dir === 'left' || dir === 'right') ? Math.abs(dx) : Math.abs(dy);
-      var secondary = (dir === 'left' || dir === 'right') ? Math.abs(dy) : Math.abs(dx);
+      // left/right stay on the current line: at the end of a shelf the focus
+      // stops instead of jumping to whatever is nearest on another row
+      if (sideways && !((c.y >= ar.top && c.y <= ar.bottom) || (ac.y >= r.top && ac.y <= r.bottom))) continue;
+      var primary = sideways ? Math.abs(dx) : Math.abs(dy);
+      var secondary = sideways ? Math.abs(dy) : Math.abs(dx);
       var score = primary + secondary * 2.5;
       if (score < bestScore) { bestScore = score; best = all[i].el; }
     }
     return best;
+  }
+
+  /* Bring the focused element on screen: instantly, and only when it is not
+     fully visible already. Smooth-scrolling on every key press stutters on a TV
+     stick, and a page that stays put while the focus moves is easier to follow. */
+  function reveal(el) {
+    if (!el || !el.scrollIntoView) return;
+    var r = el.getBoundingClientRect();
+    var vw = window.innerWidth || document.documentElement.clientWidth;
+    var vh = window.innerHeight || document.documentElement.clientHeight;
+    // a sticky header covers the top of the page
+    var top = 0, bar = document.querySelector('.topbar, .playerbar');
+    try {
+      if (bar && window.getComputedStyle(bar).position === 'sticky') top = Math.max(0, bar.getBoundingClientRect().bottom);
+    } catch (e) {}
+    // inside a sideways-scrolling shelf the shelf's own edges clip the card
+    var left = 0, right = vw, box = closest(el.parentNode, '.row, .cast');
+    if (box) {
+      var br = box.getBoundingClientRect();
+      left = Math.max(left, br.left);
+      right = Math.min(right, br.right);
+    }
+    if (r.top >= top + 4 && r.bottom <= vh - 4 && r.left >= left && r.right <= right) return;
+    try { el.scrollIntoView({ block: 'center', inline: 'nearest' }); } catch (e) { el.scrollIntoView(); }
+  }
+  function focusOn(el) {
+    try { el.focus({ preventScroll: true }); } catch (e) { el.focus(); }
+    reveal(el);
   }
 
   var keys = { 37: 'left', 38: 'up', 39: 'right', 40: 'down' };
@@ -44,13 +85,18 @@
     var dir = keys[e.keyCode];
     if (!dir) return;
     var t = document.activeElement;
-    // don't steal left/right inside text inputs
-    if (t && (t.tagName === 'INPUT' || t.tagName === 'TEXTAREA') && (dir === 'left' || dir === 'right')) return;
+    // inside a text input left/right move the caret; they only leave the field
+    // from its edge (so an empty search box is not a dead end on a remote)
+    if (t && (t.tagName === 'INPUT' || t.tagName === 'TEXTAREA') && (dir === 'left' || dir === 'right')) {
+      var pos = null;
+      try { if (t.selectionStart === t.selectionEnd) pos = t.selectionStart; } catch (err) {}
+      if (pos === null || pos === undefined) return;
+      if (dir === 'left' ? pos > 0 : pos < (t.value || '').length) return;
+    }
     var next = findNext(dir);
     if (next) {
       e.preventDefault();
-      next.focus();
-      if (next.scrollIntoView) next.scrollIntoView({ block: 'center', inline: 'nearest', behavior: 'smooth' });
+      focusOn(next);
     }
   });
 
@@ -66,16 +112,7 @@
     }
   });
 
-  function closest(el, sel) {
-    while (el && el.nodeType === 1) {
-      var m = el.matches || el.msMatchesSelector || el.webkitMatchesSelector;
-      if (m && m.call(el, sel)) return el;
-      el = el.parentNode;
-    }
-    return null;
-  }
-
-  /* ---- long episode lists: range tabs (1–50, 51–100, …) ---- */
+  /* ---- episode groups: season / range tabs ---- */
   function showGroup(g) {
     var i, groups = document.querySelectorAll('.ep-group'), tabs = document.querySelectorAll('.ep-range');
     for (i = 0; i < groups.length; i++) groups[i].hidden = groups[i].getAttribute('data-g') !== String(g);
@@ -83,28 +120,78 @@
       tabs[i].className = 'chip ep-range' + (tabs[i].getAttribute('data-g') === String(g) ? ' active' : '');
     }
   }
+
+  /* ---- play links: the server and the subtitle language. The page arrives
+     with the remembered server already in every link; picking another one
+     stores it in a cookie and reloads, so the server renders the new links.
+     The subtitle language is written into the links here as &sub=. ---- */
+  var subCode = '';     // '' = untouched
+  var SUBKEY = 'mpsub:' + location.pathname;
+  var CHIPKEY = 'mpchip';   // "a server was just picked": refocus its chip
+
+  function applyLinks() {
+    if (!subCode) return;
+    var links = document.querySelectorAll('a.ep-tile, a.btn.srv'), i, h;
+    for (i = 0; i < links.length; i++) {
+      h = links[i].getAttribute('href') || '';
+      if (h.indexOf('/play?') !== 0) continue;
+      links[i].setAttribute('href', h.replace(/&sub=[a-z]+/, '') + '&sub=' + subCode);
+    }
+  }
+  function setPref(key) {
+    var d = document.querySelector('.detail');
+    var src = d && d.getAttribute('data-source');
+    if (!src || !key) return;
+    try {
+      document.cookie = 'mpsrv_' + src + '=' + encodeURIComponent(key) + '; path=/; max-age=31536000; SameSite=Lax';
+    } catch (e) {}
+  }
+  function markActive(sel, attr, val, cls) {
+    var btns = document.querySelectorAll(sel);
+    for (var i = 0; i < btns.length; i++) {
+      btns[i].className = cls + (btns[i].getAttribute(attr) === val ? ' active' : '');
+    }
+  }
+
   document.addEventListener('click', function (e) {
     var tab = closest(e.target, '.ep-range');
-    if (tab) showGroup(tab.getAttribute('data-g'));
+    if (tab) { showGroup(tab.getAttribute('data-g')); return; }
+    var srv = closest(e.target, '.srv-opt');
+    if (srv) {
+      if (srv.className.indexOf('active') !== -1) return;
+      markActive('.srv-opt', 'data-srv', srv.getAttribute('data-srv'), 'chip srv-opt');
+      setPref(srv.getAttribute('data-srv'));
+      try { sessionStorage.setItem(CHIPKEY, location.pathname); } catch (err) {}
+      location.reload();
+      return;
+    }
+    var sub = closest(e.target, '.subs-pick');
+    if (sub) {
+      subCode = sub.getAttribute('data-sub');
+      markActive('.subs-pick', 'data-sub', subCode, 'chip subs-pick');
+      try { sessionStorage.setItem(SUBKEY, subCode); } catch (err) {}
+      applyLinks();
+    }
   });
 
-  /* ---- episode queue: when an episode is opened, remember every episode's
-     link for the same server so the player can offer "next episode" (see
-     player.js). Kept in viewing order, oldest first. ---- */
-  function lastNum(s) { var m = String(s).match(/[0-9]+/g); return m ? parseInt(m[m.length - 1], 10) : NaN; }
-  function buildQueue(a) {
-    var eps = document.querySelectorAll('.episode');
-    if (!eps.length) return;
-    var cur = closest(a, '.episode'), pos = 0, i, links;
-    if (cur) {
-      links = cur.querySelectorAll('.ep-servers a.btn.srv');
-      for (i = 0; i < links.length; i++) if (links[i] === a) pos = i;
+  // the subtitle pick survives a trip to the player and back
+  if (document.getElementById('sub-pick')) {
+    try { subCode = sessionStorage.getItem(SUBKEY) || ''; } catch (e) { subCode = ''; }
+    if (subCode) {
+      markActive('.subs-pick', 'data-sub', subCode, 'chip subs-pick');
+      applyLinks();
     }
-    var list = [];
-    for (i = 0; i < eps.length; i++) {
-      links = eps[i].querySelectorAll('.ep-servers a.btn.srv');
-      var l = links[pos] || links[0];
-      if (l) list.push({ h: l.getAttribute('href'), l: eps[i].getAttribute('data-ep') || '' });
+  }
+
+  /* ---- episode queue: when an episode is opened, remember every episode's
+     link so the player can offer "next episode" (see player.js). Kept in
+     viewing order, oldest first. ---- */
+  function lastNum(s) { var m = String(s).match(/[0-9]+/g); return m ? parseInt(m[m.length - 1], 10) : NaN; }
+  function buildQueue() {
+    var tiles = document.querySelectorAll('a.ep-tile'), list = [], i;
+    if (!tiles.length) return;
+    for (i = 0; i < tiles.length; i++) {
+      list.push({ h: tiles[i].getAttribute('href'), l: tiles[i].getAttribute('data-ep') || '' });
     }
     if (list.length > 1 && lastNum(list[0].l) > lastNum(list[list.length - 1].l)) list.reverse();
     try { sessionStorage.setItem('mpq', JSON.stringify({ back: location.pathname, list: list })); } catch (e) {}
@@ -117,7 +204,8 @@
     var a = closest(e.target, 'a');
     if (!a || !a.getAttribute('href')) return;
     notePath();
-    if (closest(a, '.episode') || a.getAttribute('data-epi') !== null) buildQueue(a);
+    if (a.getAttribute('data-srv')) setPref(a.getAttribute('data-srv'));
+    if (a.getAttribute('data-i') !== null || a.getAttribute('data-epi') !== null) buildQueue();
     var href = a.getAttribute('href'), same = document.querySelectorAll('a[href]'), n = 0, i;
     for (i = 0; i < same.length; i++) {
       if (same[i].getAttribute('href') !== href) continue;
@@ -143,6 +231,11 @@
     return prevPath.indexOf('/t/') === 0 || prevPath.indexOf('/play') === 0 || prevPath.indexOf('/tv/play') === 0;
   }
   function restoreFocus() {
+    // just switched the server: stay on the picker
+    var chipFor = '';
+    try { chipFor = sessionStorage.getItem(CHIPKEY) || ''; sessionStorage.removeItem(CHIPKEY); } catch (e) {}
+    var chip = chipFor === location.pathname && document.querySelector('.srv-opt.active');
+    if (chip) { focusOn(chip); return true; }
     if (document.body.className.indexOf('playerpage') !== -1 || !cameBack()) return false;
     var saved;
     try { saved = JSON.parse(sessionStorage.getItem(FKEY) || 'null'); } catch (e) { saved = null; }
@@ -156,19 +249,45 @@
     if (!hit) return false;
     var group = closest(hit, '.ep-group');
     if (group && group.hidden) showGroup(group.getAttribute('data-g'));
-    hit.focus();
-    if (hit.scrollIntoView) hit.scrollIntoView({ block: 'center', inline: 'center' });
+    focusOn(hit);
     return true;
   }
 
+  /* ---- a clamped description (TV layout) opens on OK ---- */
+  var desc = document.querySelector('.desc');
+  if (desc && desc.scrollHeight > desc.clientHeight + 4) {
+    var toggleDesc = function () {
+      desc.className = desc.className.indexOf(' open') === -1 ? 'desc more open' : 'desc more';
+    };
+    desc.className = 'desc more';
+    desc.tabIndex = 0;
+    desc.addEventListener('click', toggleDesc);
+    desc.addEventListener('keydown', function (e) {
+      if (e.keyCode === 13 || e.keyCode === 32) { e.preventDefault(); toggleDesc(); }
+    });
+  }
+
   // initial focus so arrows work immediately: where the user left off, else
-  // the "continue" button / next-up episode, else the first link
+  // the thing most likely wanted on this page, else the first link
+  function firstVisible(sel) {
+    var els = document.querySelectorAll(sel);
+    for (var i = 0; i < els.length; i++) {
+      var r = els[i].getBoundingClientRect();
+      if (r.width > 0 && r.height > 0) return els[i];
+    }
+    return null;
+  }
   if (!restoreFocus() && (!document.activeElement || document.activeElement === document.body)) {
-    var first = document.querySelector('main .resume') ||
-      document.querySelector('main .episode.is-next a') ||
-      document.querySelector('main a') ||
-      document.querySelector('.playerbar a, a[href]');
-    if (first) first.focus();
+    var first = firstVisible('main [autofocus]') ||
+      firstVisible('main .source-card.active') ||
+      firstVisible('main .resume') ||
+      firstVisible('main .play-main') ||
+      firstVisible('main .ep-tile.is-next') ||
+      firstVisible('main .ch') ||
+      firstVisible('main .card') ||
+      firstVisible('main a') ||
+      firstVisible('.playerbar a, a[href]');
+    if (first) focusOn(first);
   }
 
   // Wishlist toggle: intercept the form submit and flip state in place via
