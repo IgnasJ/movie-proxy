@@ -1146,7 +1146,7 @@ const WL = {
       for (let e = 1; e <= se.episode_count; e++) {
         const label = `S${se.season_number} E${e}`;
         episodes.push({
-          label,
+          label, season: se.season_number, num: e,   // season tabs + number tiles
           servers: WL_SERVERS.map(s => ({
             name: s.name, tag: s.tag,
             play: `/play?source=watchluna&kind=tv&id=${enc(id)}&server=${s.id}&season=${se.season_number}&episode=${e}` +
@@ -1491,6 +1491,10 @@ function activeProvider(req) {
   const id = activeSourceId(req);
   return id ? SOURCES[id].provider : null;
 }
+function cookieVal(req, name) {
+  const m = (req.headers.cookie || '').match(new RegExp('(?:^|;\\s*)' + name + '=([^;]*)'));
+  try { return m ? decodeURIComponent(m[1]) : ''; } catch { return ''; }
+}
 
 /* -------------------------------- rendering -------------------------------- */
 
@@ -1520,10 +1524,11 @@ function layout(title, body, { query = '', active = '', source = '', hideNav = f
 <link rel="stylesheet" href="${asset('/tv.css')}">
 </head>
 <body>
-<header class="topbar">
+<header class="topbar${hideNav ? ' bare' : ''}">
   <a class="logo" href="/">🎬 Filmai</a>
   ${hideNav ? '' : `<nav>${nav}</nav>
-  ${iptv ? '' : `<form class="search" action="/search" method="get">
+  ${iptv ? '' : `<a class="navlink search-link${active === 'search' ? ' active' : ''}" href="/search">Ieškoti</a>
+  <form class="search" action="/search" method="get">
     <input type="search" name="q" placeholder="Ieškoti filmo ar serialo..." value="${esc(query)}" enterkeyhint="search">
     <button type="submit">Ieškoti</button>
   </form>`}`}
@@ -1616,7 +1621,40 @@ function adFreeHref(servers) {
   return null;
 }
 
-function detailPage(d, sourceName) {
+// Every way to play one film/episode, each under a stable key so the pick can
+// be remembered across titles (cookie mpsrv_<source>, written by tv.js). The
+// ad-free variants come first: 8filmai's Streamtape -> direct MP4, WatchLuna's
+// MoviesAPI -> decrypted HLS; "v2" is the same stream in the Playerjs UI.
+function playOptions(servers) {
+  const out = [];
+  const af = adFreeHref(servers);
+  if (af) {
+    out.push({ key: 'adfree', label: 'Be reklamų', tag: '', cls: 'adfree', href: af });
+    out.push({ key: 'adfree2', label: 'Be reklamų v2', tag: '', cls: 'adfree2', href: af + '&player=pjs' });
+  }
+  const used = new Set(['adfree', 'adfree2', 'site']);
+  for (const s of servers || []) {
+    const base = String(s.tag || s.name || 'srv');
+    let key = base;
+    for (let n = 2; used.has(key); n++) key = `${base}#${n}`;
+    used.add(key);
+    out.push({
+      key, label: s.name || 'Serveris', tag: s.tag || '',
+      cls: s.isTrailer ? 'trailer' : '', href: s.play, isTrailer: !!s.isTrailer,
+    });
+  }
+  return out;
+}
+
+// `pref` is the play option the viewer picked last on this source (see
+// playOptions). Everything needed to start watching sits beside the poster, so
+// on a TV nothing has to be scrolled to: a film gets one main "Žiūrėti" button
+// (the remembered option, else the ad-free one), a series gets "Tęsti" plus a
+// grid of episode tiles that all use the server picked once above them.
+// Picking another server reloads the page (tv.js sets the cookie first), so a
+// tile carries one link, not one per server: a long series used to be over a
+// megabyte of HTML.
+function detailPage(d, sourceName, { sourceId = '', pref = '' } = {}) {
   const wkey = watchedKey(d.backUrl);
   const wrec = watched[wkey];
   const seenEps = (wrec && wrec.eps) || [];
@@ -1634,28 +1672,30 @@ function detailPage(d, sourceName) {
     </button>
   </form>` : '';
 
-  // optional "site's own player" shortcut (TopFilmai) — Playerjs with the source
-  // playlist; for a series it carries every episode, so it sits at the top.
-  const sitePlayerBtn = d.sitePlayer
-    ? `<a class="btn srv siteplayer" href="${esc(d.sitePlayer)}">▶ Originalus grotuvas <small>svetainės</small></a>`
-    : '';
+  // optional "site's own player" (TopFilmai) — Playerjs with the source
+  // playlist; for a series it carries every episode
+  const siteOpt = d.sitePlayer
+    ? { key: 'site', label: 'Originalus grotuvas', tag: 'svetainės', cls: 'siteplayer', href: d.sitePlayer }
+    : null;
+  const named = (o) => o.key === 'adfree' || o.key === 'adfree2' || o.key === 'site';
+  const optBtn = (o) => `
+      <a class="btn srv${o.cls ? ' ' + o.cls : ''}"${o.isTrailer ? '' : ` data-srv="${esc(o.key)}"`} href="${esc(o.href)}">▶ ${esc(o.label)}${o.tag ? ` <small>${esc(o.tag)}</small>` : ''}</a>`;
 
-  let sources = '';
+  let watch = '';     // play buttons, beside the poster
+  let sources = '';   // the episode grid under it (series only)
+  let emptyNote = '';
   if (d.kind === 'movie') {
-    // ad-free shortcut, shown before the trailer so it's offered first:
-    // 8filmai -> Streamtape direct MP4; WatchLuna -> MoviesAPI HLS extraction.
-    const af = adFreeHref(d.servers);
-    const adFreeBtn = af ? `<a class="btn srv adfree" href="${esc(af)}">▶ Be reklamų</a>` : '';
-    // v2: the same ad-free stream (8filmai MP4 / WatchLuna HLS) but in the
-    // Playerjs UI
-    const adFreeBtn2 = af
-      ? `<a class="btn srv adfree2" href="${esc(af + '&player=pjs')}">▶ Be reklamų v2</a>` : '';
-    sources = `<h2 class="section-title">Šaltiniai</h2>
-    <div class="srvlist">` + adFreeBtn + adFreeBtn2 + (d.servers || []).map(s => `
-      <a class="btn srv${s.isTrailer ? ' trailer' : ''}" href="${esc(s.play)}">
-        ▶ ${esc(s.name || 'Serveris')}${s.tag ? ` <small>${esc(s.tag)}</small>` : ''}
-      </a>`).join('') + sitePlayerBtn + `</div>`;
-    if (!(d.servers || []).length) sources += `<p class="empty">Šaltinių nerasta.</p>`;
+    const opts = playOptions(d.servers);
+    if (siteOpt) opts.push(siteOpt);
+    const playable = opts.filter(o => !o.isTrailer);
+    const main = playable.find(o => o.key === pref) || playable.find(o => o.key === 'adfree') || playable[0];
+    if (main) {
+      watch += `
+      <a class="btn srv play-main${main.cls ? ' ' + main.cls : ''}" data-srv="${esc(main.key)}" href="${esc(main.href)}">▶ Žiūrėti <small>${esc(named(main) ? main.label : (main.tag || main.label))}</small></a>`;
+    } else {
+      emptyNote = `<p class="empty">Šaltinių nerasta.</p>`;
+    }
+    watch += opts.filter(o => o !== main).map(optBtn).join('');
   } else {
     const eps = d.episodes || [];
     // "Next up" follows viewing order; some sources list the newest episode
@@ -1667,63 +1707,97 @@ function detailPage(d, sourceName) {
     eps.forEach((ep, i) => { if (seenEps.includes(ep.label)) lastSeen = Math.max(lastSeen, viewOrder(i)); });
     const nextOrder = lastSeen >= 0 && lastSeen + 1 < eps.length ? lastSeen + 1 : -1;
     const nextIdx = nextOrder < 0 ? -1 : (newestFirst ? eps.length - 1 - nextOrder : nextOrder);
-    const firstHref = (ep) => adFreeHref(ep.servers) || (ep.servers[0] && ep.servers[0].play) || '';
-    const resumeBtn = nextIdx >= 0 && firstHref(eps[nextIdx])
-      ? `<a class="btn srv resume" data-epi="${nextIdx}" href="${esc(firstHref(eps[nextIdx]))}">▶ Tęsti: ${esc(eps[nextIdx].label)}</a>`
-      : '';
 
-    // Long series are split into ranges of EP_GROUP so the list isn't hundreds
-    // of rows deep on a remote; the range holding "next up" opens first.
+    // one server for the whole list: the remembered one, else the ad-free one
+    const epOpts = eps.map(ep => playOptions(ep.servers));
+    const chips = new Map();   // option key -> chip text, in first-seen order
+    epOpts.forEach(list => list.forEach(o => { if (!chips.has(o.key)) chips.set(o.key, o.tag || o.label); }));
+    const sel = chips.has(pref) ? pref : chips.has('adfree') ? 'adfree' : (chips.keys().next().value || '');
+    const multi = chips.size > 1;
+    // an episode that lacks the picked server falls back to its own first option
+    const hrefOf = (i) => {
+      const o = epOpts[i].find(x => x.key === sel) || epOpts[i][0];
+      return o ? o.href : '';
+    };
+
+    // the main button: the episode after the last watched one, or the first
+    // episode of a series nothing has been watched of yet
+    const startIdx = nextIdx >= 0 ? nextIdx
+      : (lastSeen < 0 && eps.length ? (newestFirst ? eps.length - 1 : 0) : -1);
+    if (startIdx >= 0 && hrefOf(startIdx)) {
+      watch += `
+      <a class="btn srv resume" data-epi="${startIdx}" href="${esc(hrefOf(startIdx))}">▶ ${nextIdx >= 0 ? 'Tęsti' : 'Žiūrėti'}: ${esc(eps[startIdx].label)}</a>`;
+    }
+    if (siteOpt) watch += optBtn(siteOpt);
+
+    // Groups keep the grid short on a remote: one per season where the source
+    // gives seasons, else ranges of EP_GROUP for a list over 60 episodes. The
+    // group holding "next up" opens first.
     const EP_GROUP = 50;
-    const ranges = [];
-    for (let i = 0; i < eps.length; i += EP_GROUP) ranges.push([i, Math.min(i + EP_GROUP, eps.length)]);
-    const split = eps.length > 60;
+    const seasonNos = eps.length && eps.every(e => e.season != null) ? [...new Set(eps.map(e => e.season))] : [];
+    const groups = [];
+    if (seasonNos.length > 1) {
+      let a = 0;
+      for (let i = 1; i <= eps.length; i++) {
+        if (i === eps.length || eps[i].season !== eps[a].season) {
+          groups.push({ a, b: i, label: String(eps[a].season) });
+          a = i;
+        }
+      }
+    } else if (eps.length > 60) {
+      for (let a = 0; a < eps.length; a += EP_GROUP) {
+        const b = Math.min(a + EP_GROUP, eps.length);
+        const x = epNum(eps[a].label), y = epNum(eps[b - 1].label);
+        groups.push({ a, b, label: Number.isNaN(x) || Number.isNaN(y) ? `${a + 1}–${b}` : `${x}–${y}` });
+      }
+    } else if (eps.length) {
+      groups.push({ a: 0, b: eps.length, label: '' });
+    }
     // open on "next up"; if everything is watched, on the last watched one
     const openIdx = nextIdx >= 0 ? nextIdx
       : lastSeen >= 0 ? (newestFirst ? eps.length - 1 - lastSeen : lastSeen) : 0;
-    const activeRange = split ? Math.floor(openIdx / EP_GROUP) : 0;
-    const rangeLabel = ([a, b]) => {
-      const x = epNum(eps[a].label), y = epNum(eps[b - 1].label);
-      return Number.isNaN(x) || Number.isNaN(y) ? `${a + 1}–${b}` : `${x}–${y}`;
-    };
-    const rangeTabs = split
-      ? `<div class="ep-ranges">` + ranges.map((r, gi) =>
-        `<button type="button" class="chip ep-range${gi === activeRange ? ' active' : ''}" data-g="${gi}">${rangeLabel(r)}</button>`).join('') + `</div>`
+    const activeGroup = Math.max(0, groups.findIndex(g => openIdx >= g.a && openIdx < g.b));
+    const tabs = groups.length > 1
+      ? `<div class="ep-ranges">${seasonNos.length > 1 ? `<span class="subs-label">Sezonas:</span>` : ''}` + groups.map((g, gi) =>
+        `<button type="button" class="chip ep-range${gi === activeGroup ? ' active' : ''}" data-g="${gi}">${esc(g.label)}</button>`).join('') + `</div>`
       : '';
 
-    const epHtml = eps.map((ep, epIdx) => {
-      const epSeen = seenEps.includes(ep.label);
-      // ad-free shortcut per episode (Streamtape MP4 or MoviesAPI HLS)
-      const af = adFreeHref(ep.servers);
-      const adFreeBtn = af
-        ? `<a class="btn srv adfree" data-ep="${esc(ep.label)}" href="${esc(af)}">▶ Be reklamų</a>`
-        : '';
-      const adFreeBtn2 = af
-        ? `<a class="btn srv adfree2" data-ep="${esc(ep.label)}" href="${esc(af + '&player=pjs')}">▶ Be reklamų v2</a>`
-        : '';
-      return `
-    <div class="episode${epSeen ? ' is-watched' : ''}${epIdx === nextIdx ? ' is-next' : ''}" data-ep="${esc(ep.label)}">
-      <div class="ep-label">${esc(ep.label)}${epSeen ? ` <span class="eptick">✓</span>` : ''}</div>
-      <div class="ep-servers">` + adFreeBtn + adFreeBtn2 + ep.servers.map(s => `
-        <a class="btn srv" data-ep="${esc(ep.label)}" href="${esc(s.play)}">▶ ${esc(s.name)}${s.tag ? ` <small>${esc(s.tag)}</small>` : ''}</a>`).join('') + `
-      </div>
-    </div>`;
+    // tile text: the bare episode number where the label holds just one
+    // ("12 serija", "3 Serija LT"); a label with more to say is kept whole
+    const shorts = eps.map(ep => {
+      if (ep.num != null) return String(ep.num);
+      const label = String(ep.label).trim();
+      const m = label.match(/\d+/g);
+      return m && m.length === 1 && label.length <= 20 ? m[0] : label;
     });
+    const nums = shorts.every(s => s.length <= 4);
+    const tile = (ep, i) => {
+      const href = hrefOf(i);
+      if (!href) return '';
+      const seen = seenEps.includes(ep.label);
+      return `<a class="ep-tile${seen ? ' is-watched' : ''}${i === nextIdx ? ' is-next' : ''}" data-i="${i}" data-ep="${esc(ep.label)}" href="${esc(href)}">${esc(shorts[i])}${seen ? `<span class="eptick">✓</span>` : ''}</a>`;
+    };
+    const srvPick = multi
+      ? `<div class="meta-row srv-pick"><span class="subs-label">Serveris:</span>` + [...chips].map(([k, t]) =>
+        `<button type="button" class="chip srv-opt${k === sel ? ' active' : ''}" data-srv="${esc(k)}">${esc(t)}</button>`).join('') + `</div>`
+      : '';
+
     sources = `<h2 class="section-title">Epizodai <small class="count">${eps.length}</small></h2>`
-      + (resumeBtn || sitePlayerBtn ? `<div class="srvlist ep-top">${resumeBtn}${sitePlayerBtn}</div>` : '')
-      + rangeTabs
-      + ranges.map(([a, b], gi) =>
-        `<div class="ep-group" data-g="${gi}"${split && gi !== activeRange ? ' hidden' : ''}>${epHtml.slice(a, b).join('')}</div>`).join('');
+      + srvPick + tabs
+      + groups.map((g, gi) =>
+        `<div class="ep-group ep-grid${nums ? ' nums' : ''}" data-g="${gi}"${groups.length > 1 && gi !== activeGroup ? ' hidden' : ''}>`
+        + eps.slice(g.a, g.b).map((ep, k) => tile(ep, g.a + k)).join('') + `</div>`).join('');
     if (!eps.length) sources += `<p class="empty">Epizodų nerasta.</p>`;
   }
 
   const body = `
-  <div class="detail">
+  <div class="detail" data-source="${esc(sourceId)}">
     <img class="detail-poster" src="${esc(d.poster)}" alt="${esc(d.title)}">
     <div class="detail-info">
       <h1>${esc(d.title)}</h1>
       ${d.original ? `<div class="orig-title">${esc(d.original)}</div>` : ''}
       <div class="meta-row">
+        ${wrec ? `<span class="chip watched">✓ Žiūrėta</span>` : ''}
         <span class="chip">${d.kind === 'movie' ? 'Filmas' : 'Serialas'}</span>
         ${d.year ? `<span class="chip">${esc(d.year)}</span>` : ''}
         ${d.imdb ? `<span class="chip">IMDb ${esc(d.imdb)}</span>` : ''}
@@ -1733,17 +1807,18 @@ function detailPage(d, sourceName) {
         ${d.imdbId ? `<span class="chip subs-chip" id="lt-subs" hidden></span>` : ''}
       </div>
       ${d.genres.length ? `<div class="meta-row">${d.genres.map(g => `<span class="chip genre">${esc(g)}</span>`).join('')}</div>` : ''}
-      ${wrec ? `<div class="meta-row"><span class="chip watched">✓ Žiūrėta</span></div>` : ''}
-      ${wishlistBtn ? `<div class="meta-row">${wishlistBtn}</div>` : ''}
+      <div class="watch">${watch}${wishlistBtn}
+      </div>
+      ${emptyNote}
+      ${d.imdbId ? `<div class="meta-row subs-row" id="sub-pick">
+        <span class="subs-label">Subtitrai:</span>
+        <button type="button" class="chip subs-pick active" data-sub="off">Išjungta</button>
+        <button type="button" class="chip subs-pick" data-sub="en">EN</button>
+        <button type="button" class="chip subs-pick" data-sub="lt" hidden>LT</button>
+      </div>` : ''}
       ${d.description ? `<p class="desc">${esc(d.description)}</p>` : ''}
     </div>
   </div>
-  ${d.imdbId ? `<div class="meta-row subs-row" id="sub-pick">
-    <span class="subs-label">Subtitrai:</span>
-    <button type="button" class="chip subs-pick active" data-sub="off">Išjungta</button>
-    <button type="button" class="chip subs-pick" data-sub="en">EN</button>
-    <button type="button" class="chip subs-pick" data-sub="lt" hidden>LT</button>
-  </div>` : ''}
   ${sources}
   ${d.cast && d.cast.length ? `<h2 class="section-title">Vaidina</h2>
   <div class="cast">` + d.cast.map(c => `
@@ -1755,9 +1830,10 @@ function detailPage(d, sourceName) {
   ${d.imdbId ? `<script>
   /* The VidSrc player pulls its subtitle list from the free OpenSubtitles REST
      API by imdb id — query the same endpoint to show whether LT subs exist
-     (the LT button appears only then). The picker choice is written into every
-     play link as &sub=, which /play turns into the embed's ds_lang; the
-     default is off (no ds_lang — the player starts without subtitles). */
+     (the LT button appears only then). The picker itself is handled in tv.js:
+     the choice is written into every play link as &sub=, which /play turns into
+     the embed's ds_lang; the default is off (the player starts without
+     subtitles). */
   (function () {
     var el = document.getElementById('lt-subs');
     var pick = document.getElementById('sub-pick');
@@ -1771,24 +1847,6 @@ function detailPage(d, sourceName) {
         if (yes) pick.querySelector('button[data-sub="lt"]').hidden = false;
       })
       .catch(function () {});
-
-    pick.addEventListener('click', function (e) {
-      var b = e.target;
-      if (!b.getAttribute || !b.getAttribute('data-sub')) return;
-      var code = b.getAttribute('data-sub');
-      var btns = pick.querySelectorAll('button[data-sub]');
-      for (var i = 0; i < btns.length; i++) {
-        btns[i].className = 'chip subs-pick' + (btns[i] === b ? ' active' : '');
-      }
-      var links = document.querySelectorAll('a.btn.srv');
-      for (var j = 0; j < links.length; j++) {
-        var href = links[j].getAttribute('href');
-        if (href.indexOf('/play?') !== 0) continue;
-        if (href.indexOf('sub=') !== -1) href = href.replace(/([?&])sub=[a-z]+/, '$1sub=' + code);
-        else href += '&sub=' + code;
-        links[j].setAttribute('href', href);
-      }
-    });
   })();
   </script>` : ''}`;
   return layout(d.title, body, { source: sourceName });
@@ -1831,7 +1889,7 @@ app.get('/sources', (req, res) => {
   res.send(layout('Pasirink šaltinį', `
     <div class="sources-intro">
       <h1>Iš kur ieškoti?</h1>
-      <p>Pasirink filmų ir serialų šaltinį arba žiūrėk tiesioginę televiziją. Visada gali jį pakeisti viršuje.</p>
+      <p class="wide-only">Pasirink filmų ir serialų šaltinį arba žiūrėk tiesioginę televiziją. Visada gali jį pakeisti viršuje.</p>
     </div>
     <div class="source-grid">${cards}${iptvCard}</div>`, { hideNav: true }));
 });
@@ -1960,10 +2018,21 @@ app.get('/search', async (req, res) => {
   const id = activeSourceId(req);
   if (!id) return res.redirect('/sources');
   const q = (req.query.q || '').toString().trim();
-  if (!q) return res.redirect('/');
+  // The in-page form: on a TV the header shows an "Ieškoti" link instead of the
+  // inline field (see tv.css), and this is where it leads. With a query it is
+  // only shown in that compact layout, where the header field is hidden.
+  const form = (extra) => `
+    <form class="search search-page${extra}" action="/search" method="get">
+      <input type="search" name="q" placeholder="Ieškoti filmo ar serialo..." value="${esc(q)}" enterkeyhint="search"${q ? '' : ' autofocus'}>
+      <button type="submit">Ieškoti</button>
+    </form>`;
+  if (!q) {
+    return res.send(layout('Paieška', `<h2 class="section-title">Paieška</h2>${form('')}`,
+      { active: 'search', source: SOURCES[id].name }));
+  }
   try {
     const results = await SOURCES[id].provider.search(q);
-    const body = `
+    const body = `${form(' compact-only')}
     <h2 class="section-title">Rezultatai: ${esc(q)} (${results.length})</h2>
     ${results.length ? `<div class="results">` + results.map(r => {
       const seen = !!watched[watchedKey(r.url)];
@@ -1982,7 +2051,7 @@ app.get('/search', async (req, res) => {
         </div>
       </a>`;
     }).join('') + `</div>` : `<p class="empty">Nieko nerasta.</p>`}`;
-    res.send(layout(`Paieška: ${q}`, body, { query: q, source: SOURCES[id].name }));
+    res.send(layout(`Paieška: ${q}`, body, { query: q, active: 'search', source: SOURCES[id].name }));
   } catch (e) { errorPage(res, e); }
 });
 
@@ -2377,7 +2446,8 @@ app.get('/t/:type(filmas|serialai|movie|tv|tff|tfs)/:id', async (req, res) => {
   try {
     const d = await provider.detail(type, id);
     rememberPoster(watchedKey(d.backUrl), d.poster);
-    res.send(detailPage(d, SOURCE_BY_PROVIDER(provider.id).name));
+    const src = SOURCE_BY_PROVIDER(provider.id);
+    res.send(detailPage(d, src.name, { sourceId: src.id, pref: cookieVal(req, 'mpsrv_' + src.id) }));
   } catch (e) { errorPage(res, e, '/'); }
 });
 
