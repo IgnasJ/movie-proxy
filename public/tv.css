@@ -83,6 +83,23 @@ img { display: block; }
 .source-desc { color: #b8bac2; font-size: 0.98rem; }
 .source-pick { margin-top: 0.6rem; color: #14151a; background: #e5a00d; font-weight: 700; padding: 0.5rem; border-radius: 8px; }
 .source-current { margin-top: 0.6rem; color: #7fd48a; font-weight: 700; }
+.sources-more { text-align: center; margin: 1.4rem 0 0; }
+
+/* Stremio add-on setup page */
+.setup { max-width: 760px; margin: 1.5rem auto 0; line-height: 1.55; }
+.setup h1 { font-size: 1.8rem; margin: 0 0 0.6rem; }
+.setup h2 { font-size: 1.25rem; margin: 1.6rem 0 0.4rem; }
+.setup li { margin: 0.35rem 0; }
+.setup-url {
+  width: 100%;
+  font: 0.95rem ui-monospace, Consolas, monospace;
+  padding: 0.7rem 0.9rem;
+  border-radius: 8px;
+  border: 2px solid #3a3d48;
+  background: #1d2029;
+  color: #fff;
+}
+.setup-note { color: #e5c07b; font-size: 0.95rem; margin: 0.6rem 0; }
 
 /* visible focus everywhere — this is how you "see the cursor" on a TV remote */
 a:focus, button:focus, input:focus, .card:focus, .desc:focus {

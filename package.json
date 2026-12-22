@@ -6,6 +6,7 @@
   "main": "server.js",
   "scripts": {
     "start": "node server.js",
+    "test": "node --test",
     "encode-iptv": "node iptv-codec.js encode",
     "decode-iptv": "node iptv-codec.js decode"
   },

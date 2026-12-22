@@ -6,6 +6,7 @@ const zlib = require('zlib');
 const { Readable } = require('stream');
 const { execFile } = require('child_process');
 const express = require('express');
+const stremioSetup = require('./stremio-setup');
 // cheerio is loaded with import() just before the server starts listening (see
 // the end of this file), not with require(): its selector parser css-what is
 // pinned to 8.x in package.json "overrides" for security fixes, and that version
@@ -129,6 +130,11 @@ app.get('/logout', (req, res) => {
   res.setHeader('Set-Cookie', 'mpauth=; Path=/; Max-Age=0; HttpOnly; SameSite=Lax');
   res.redirect('/login');
 });
+
+// Stremio has no browser session: its routes carry their own secret token (see
+// "Stremio add-on" below). The setup page, /stremio-setup, does need a login.
+const stremioRouter = express.Router();
+app.use('/stremio', stremioRouter);
 
 // everything below requires a session — except the proxy/media endpoints, which
 // are fetched by the player itself, not navigated to. iOS plays <video>/HLS in a
@@ -754,7 +760,7 @@ function parseDetail(html) {
   d.title = $('.sheader .data h1').first().text().trim();
   const firstDiv = $('.sheader .data > div').first();
   d.original = (!firstDiv.hasClass('extra') && /\(/.test(firstDiv.text()))
-    ? firstDiv.text().replace(/[()]/g, '').trim() : '';
+    ? firstDiv.clone().children('span:has(a)').remove().end().text().trim().replace(/^\(\s*|\s*\)$/g, '') : '';
   d.poster = absSrc(($('.sheader .poster img').attr('data-src') || $('.sheader .poster img').attr('src') || ''));
   d.year = $('.extra .date').first().text().replace(/ /g, '').trim();
   d.imdb = $('.extra .imdb2').first().text().trim();
@@ -1370,6 +1376,7 @@ function tfParseDetail(html) {
     else if (label.startsWith('žanr') || label.startsWith('zanr'))
       d.genres = vals.filter(g => !/^(Filmai|Serialai|Animacija)$/i.test(g));
     else if (label.startsWith('trukm')) d.runtime = (vals[0] || '').replace(/\s+/g, ' ').trim();
+    else if (label.startsWith('režis')) d.directors = vals.join(',').split(',').map(n => n.trim()).filter(Boolean);
   });
   d.description = $('.zfx__text .full-text').first().text().replace(/\s+/g, ' ').trim();
   return d;
@@ -1487,6 +1494,105 @@ const SOURCES = {
 };
 const PROVIDER_BY_TYPE = { filmas: EIGHT, serialai: EIGHT, movie: WL, tv: WL, tff: TF, tfs: TF };
 const SOURCE_BY_PROVIDER = id => Object.values(SOURCES).find(s => s.provider.id === id);
+
+/* ------------------------------- Stremio add-on ------------------------------
+   stremio.js holds the add-on itself; here it gets the two Lithuanian sources.
+   Film slugs are passed around decoded and encoded again for each request. */
+
+function decodeSlug(slug) {
+  try { return decodeURIComponent(slug); } catch { return slug; }
+}
+
+// TOPfilmai names its poster files after the film: "…-tt39316936-poster.webp"
+// (IMDb) or "693134_poster_….jpg" (TMDB). The oldest ones are a bare hash.
+function posterIds(poster) {
+  return {
+    imdbId: poster.match(/\btt\d{7,10}\b/)?.[0],
+    tmdbId: poster.match(/\/(\d{1,8})_poster_/)?.[1],
+  };
+}
+
+async function stremioCards(provider, prefix, query, page) {
+  const items = query ? await provider.search(query) : (await provider.archive('filmas', page)).items;
+  return items.filter(c => c.url.startsWith(prefix))
+    .map(c => ({ ...c, slug: decodeSlug(c.url.slice(prefix.length)) }));
+}
+
+// One-byte request that proves the film can be fetched and tells its size.
+// TOPfilmai's CDN may answer with a ~30 s clip under a valid 206, so a small
+// file counts as unavailable (null), a deleted one as gone (false). Any other
+// failure throws, so the add-on tries again rather than remember it. The size
+// can't prove that the film is whole.
+const MIN_FILM_BYTES = 32 * 1024 * 1024;
+async function stremioFile(url, referer, headers = {}) {
+  const up = await openUpstream(await resolveCdn(url, referer), {
+    headers: { 'User-Agent': UA, Referer: referer, Accept: '*/*', ...headers, Range: 'bytes=0-0' },
+  });
+  up.body?.on('error', () => {});
+  up.body?.destroy();
+  const bytes = Number(String(up.header('content-range') || '').match(/\/(\d+)$/)?.[1]);
+  if (up.status === 404 || up.status === 410) return false;
+  if (up.status !== 206 || !bytes) throw new Error(`vaizdo serveris grąžino ${up.status}`);
+  if (bytes < MIN_FILM_BYTES) {
+    console.log(`stremio: vietoj filmo ${bytes} B failas — ${new URL(url).pathname}`);
+    return null;
+  }
+  const expires = Number(url.match(/[?&](?:e|expires)=(\d{10})\b/)?.[1]) * 1000 || 0;
+  return { path: streamFiles([{ url }], referer), bytes, expires };
+}
+
+const stremioAccess = stremioSetup.loadToken(__dirname);
+const stremioOrigin = stremioSetup.publicOrigin(__dirname);
+
+stremioRouter.use(require('./stremio')({
+  token: stremioAccess.token,
+  originOf: stremioOrigin,
+  cacheFile: stremioAccess.dir && path.join(stremioAccess.dir, 'stremio-cache.json'),
+  sources: {
+    eight: {
+      name: '8filmai',
+      originals: true,   // cards and pages carry the original title
+      list: (query, page) => stremioCards(EIGHT, '/t/filmas/', query, page),
+      async detail(slug) {
+        const d = await EIGHT.detail('filmas', slug);
+        const tape = (d.servers || []).find(s => !s.isTrailer && /STREAMT/i.test(s.tag));
+        const q = tape && new URL(tape.play, 'http://localhost').searchParams;
+        return {
+          ...d, poster: d.poster.replace('/t/p/w185/', '/t/p/w342/'),
+          player: q && { post: q.get('post'), type: q.get('type'), nume: q.get('nume') },
+        };
+      },
+      async media(movie) {
+        if (!movie.player) return null;
+        const embed = await EIGHT.play(movie.player);
+        if (!isStreamtapeHost(new URL(embed).host)) return null;
+        const file = await resolveStreamtapeMp4(embed);
+        if (!file) throw new Error('Streamtape nuoroda nerasta');
+        return stremioFile(file.url, file.referer);
+      },
+      web: (movie, origin) => origin + '/t/filmas/' + enc(movie.slug),
+    },
+    top: {
+      name: 'TOPfilmai',
+      credits: true,     // pages name the director
+      list: async (query, page) => (await stremioCards(TF, '/t/tff/', query, page))
+        .map(c => ({ ...c, ...posterIds(c.poster) })),
+      // Metadata only: the playback link is asked for when it is needed.
+      async detail(slug) {
+        const d = tfParseDetail(await tfGet('/' + enc(slug)));
+        return { ...d, ...posterIds(d.poster), kind: 'movie' };
+      },
+      async media(movie) {
+        const { pl } = await tfPlaylist(enc(movie.slug));
+        if (!pl) throw new Error('vaizdo nuoroda negauta');
+        if (pl.kind !== 'movie' || !isTfCdn(pl.file)) return null;
+        return stremioFile(pl.file, TF_STREAM_REFERER, TF_MEDIA_HEADERS);
+      },
+      fromTmdb: TMDB_KEY ? async id => (await tmdb(`/movie/${enc(id)}/external_ids`)).imdb_id : null,
+      web: movie => TOPFILMAI + '/' + enc(movie.slug),
+    },
+  },
+}));
 
 function activeSourceId(req) {
   const m = (req.headers.cookie || '').match(/(?:^|;\s*)mpsrc=([a-z0-9]+)/i);
@@ -1904,7 +2010,63 @@ app.get('/sources', (req, res) => {
       <h1>Iš kur ieškoti?</h1>
       <p class="wide-only">Pasirink filmų ir serialų šaltinį arba žiūrėk tiesioginę televiziją. Visada gali jį pakeisti viršuje.</p>
     </div>
-    <div class="source-grid">${cards}${iptvCard}</div>`, { hideNav: true }));
+    <div class="source-grid">${cards}${iptvCard}</div>
+    <p class="sources-more"><a class="btn alt" href="/stremio-setup">🧩 Stremio</a></p>`, { hideNav: true }));
+});
+
+// How to add our films to the Stremio app. The link holds the add-on's private
+// token, so the page is behind the login and must not be cached.
+app.get('/stremio-setup', (req, res) => {
+  const { token, problem } = stremioAccess;
+  const origin = stremioOrigin(req);
+  const manifest = `${origin}/stremio/${token}/manifest.json`;
+  const visited = (req.headers.host || '').toLowerCase();
+  const notes = [
+    problem,
+    token && new URL(origin).host !== visited
+      ? `Nuoroda sukurta adresui ${origin}, o šį puslapį atidarei per ${visited}. Jei nuoroda neveikia, nustatyk STREMIO_BASE_URL=https://${visited}.` : '',
+  ].filter(Boolean).map(n => `<p class="setup-note">⚠ ${esc(n)}</p>`).join('');
+  res.set({ 'Cache-Control': 'no-store', 'Referrer-Policy': 'no-referrer' });
+  res.send(layout('Stremio priedas', `
+    <div class="setup">
+      <h1>🧩 Stremio priedas „Filmai lietuviškai“</h1>
+      <p>Lietuviškai įgarsinti filmai iš „8filmai“ ir „TOPfilmai“ tavo „Stremio“ programėlėje. „Torrentio“ ir kiti priedai veikia kaip veikę.</p>
+      ${notes}
+      ${token ? `
+      <div class="watch">
+        <a class="btn" id="st-install" href="${esc(manifest.replace(/^https?:/, 'stremio:'))}" autofocus>Įdiegti į Stremio</a>
+        <button type="button" class="btn alt" id="st-copy">Kopijuoti nuorodą</button>
+      </div>
+      <input id="st-url" class="setup-url" type="text" readonly value="${esc(manifest)}" aria-label="Priedo nuoroda">
+      <p class="setup-note">Nuoroda privati: ją turintis žmogus gali žiūrėti be slaptažodžio. Niekam jos nesiųsk.</p>` : ''}
+      <h2>Kompiuteryje</h2>
+      <ol>
+        <li>Įdiek „Stremio“ ir prisijunk prie savo „Stremio“ paskyros.</li>
+        <li>Šiame puslapyje paspausk <b>Įdiegti į Stremio</b> ir leisk naršyklei atidaryti programą.</li>
+        <li>„Stremio“ lange paspausk <b>Install</b> (<b>Įdiegti</b>).</li>
+        <li>Jei programa neatsidaro, paspausk <b>Kopijuoti nuorodą</b>, „Stremio“ atverk <b>Add-ons</b> (<b>Priedai</b>), pasirink <b>Add add-on</b> ir įklijuok nuorodą.</li>
+      </ol>
+      <h2>Android TV</h2>
+      <ol>
+        <li>Pirmiausia įdiek priedą kompiuteryje arba telefone, kaip aprašyta aukščiau.</li>
+        <li>Televizoriaus „Stremio“ prisijunk prie <b>tos pačios paskyros</b>. Priedai persikelia kartu su ja.</li>
+        <li>Jei priedo dar nematai, visiškai uždaryk „Stremio“ ir atidaryk iš naujo.</li>
+      </ol>
+      <h2>Kaip naudotis</h2>
+      <ul>
+        <li>Pradžios lange ir skiltyje <b>Discover</b> atsiras lentyna „Filmai lietuviškai“.</li>
+        <li>Atvėrus bet kurį filmą, šaltinių sąraše „🇱🇹 8filmai“ ir „🇱🇹 TOPfilmai“ rodomi šalia „Torrentio“, jei filmas įgarsintas lietuviškai.</li>
+      </ul>
+      <p><a class="btn alt" href="/sources">‹ Grįžti</a></p>
+    </div>
+    <script>
+      document.getElementById('st-copy')?.addEventListener('click', async function () {
+        var url = document.getElementById('st-url'), ok = false;
+        try { await navigator.clipboard.writeText(url.value); ok = true; }
+        catch (e) { url.select(); try { ok = document.execCommand('copy'); } catch (e2) {} }
+        this.textContent = ok ? '✓ Nukopijuota' : 'Pažymėk ir nukopijuok nuorodą';
+      });
+    </script>`, { hideNav: true }));
 });
 
 app.get('/set-source', (req, res) => {
@@ -2702,11 +2864,16 @@ ${stage}
 // can't fetch it itself). Only serves URLs we signed; forwards Range for seeking.
 // The optional /:fname segment (e.g. /stream/v.mp4) is ignored — it only lets a
 // player that picks its engine by file extension see an ".mp4" URL.
+app.options(['/stream', '/stream/:fname'], (req, res) => {
+  res.set({ 'Access-Control-Allow-Origin': '*', 'Access-Control-Allow-Headers': 'Range',
+    'Access-Control-Allow-Methods': 'GET, HEAD, OPTIONS' }).sendStatus(204);
+});
 app.get(['/stream', '/stream/:fname'], async (req, res) => {
   const u = (req.query.u || '').toString();
   const r = (req.query.r || '').toString();
   const s = (req.query.s || '').toString();
   if (!u || s !== streamSig(u, r)) return res.status(403).end();
+  res.set({ 'Access-Control-Allow-Origin': '*', 'Access-Control-Expose-Headers': 'Content-Range, Accept-Ranges' });
   try {
     const headers = { 'User-Agent': UA, 'Referer': r, 'Accept': '*/*' };
     const tfCdn = isTfCdn(u);
@@ -2716,12 +2883,24 @@ app.get(['/stream', '/stream/:fname'], async (req, res) => {
     else if (tfCdn) headers.Range = 'bytes=0-';
     // P4: hit the resolved CDN URL directly (skips the per-request get_video 302).
     const target = await resolveCdn(u, r);
+    // HEAD asks only for the headers. One byte is enough to learn them; without
+    // this the whole film would be pulled from the CDN and thrown away.
+    const head = req.method === 'HEAD';
+    if (head) headers.Range = 'bytes=0-0';
     let up = await openUpstream(target, { headers });
     // a cached CDN URL can expire mid-session -> re-resolve through the gate once.
     if (up.status === 403 && target !== u) {
       cdnCache.delete(u);
       if (up.body) up.body.resume();
       up = await openUpstream(u, { headers });
+    }
+    const total = head && up.status === 206 && String(up.header('content-range') || '').match(/\/(\d+)$/)?.[1];
+    if (head) {
+      up.body?.on('error', () => {});
+      up.body?.destroy();
+      res.set({ 'Content-Type': up.header('content-type') || 'video/mp4', 'Cache-Control': 'no-store' });
+      if (total) res.set({ 'Accept-Ranges': 'bytes', 'Content-Length': total });
+      return res.status(total ? 200 : up.status).end();
     }
     res.status(up.status);
     for (const h of ['content-type', 'content-length', 'content-range', 'accept-ranges']) {

@@ -2,6 +2,8 @@
 
 TV-friendly proxy UI for movie/TV streaming sites. Node.js + Express, no build step. Supports three interchangeable sources, chosen after login.
 
+The built-in [private Stremio add-on](STREMIO.md) puts the Lithuanian-dubbed films of 8filmai and TOPfilmai into one searchable catalog in Stremio and offers their streams next to other add-ons (Torrentio). It needs no configuration: log in, open **Sources → 🧩 Stremio** (`/stremio-setup`) and press **Įdiegti į Stremio**.
+
 ## Sources
 
 After logging in you pick a **source** (stored in the `mpsrc` cookie; switch any time via the link in the header):
@@ -47,6 +49,12 @@ All three expose the same UI (home, browse, search, detail, playback) through a 
 - **YouTube**: `youtube.com/watch?v=…` / `youtu.be/…` playlist entries render as a YouTube embed.
 - **Embed pages**: URLs containing `/embed` or ending in `.html` (e.g. an `/embed-video/…` player page) render as a plain iframe; prefix a URL with `iframe:` to force this.
 
+## Tests
+
+```bash
+npm test           # needs no network
+```
+
 ## Run locally
 
 ```bash
@@ -64,6 +72,9 @@ npm start          # http://localhost:3000  (login: admin / pass)
 | `SOURCE_URL`   | `https://176.97.124.32`  | 8filmai source base (change if its IP ever changes) |
 | `TOPFILMAI_URL`| `https://213.111.148.194`| TOPfilmai source base (change if its IP ever changes) |
 | `TMDB_API_KEY` | unset                    | Free TMDB v3 key — **required for the WatchLuna source** |
+| `STREMIO_BASE_URL` | automatic            | Public origin used in the add-on's links. By default the Hostinger domain taken from the app's path, else the address of the request |
+| `STREMIO_TOKEN` | generated               | The add-on's private token (32–128 characters of `A-Za-z0-9_-`). By default a random one, created once and kept on disk |
+| `STREMIO_DIR`  | automatic                | Where the generated token and the film metadata cache are kept: `~/domains/<domain>/.movie-proxy` on Hostinger, else `./data` |
 | `INSECURE_TLS` | unset                    | Set `1` only if a source's TLS cert breaks       |
 | `WATCHED_FILE` | `./data/watched.json`    | Where watched state is stored (JSON file)        |
 | `WISHLIST_FILE`| `./data/wishlist.json`   | Where the wishlist is stored (JSON file)         |
@@ -75,12 +86,13 @@ npm start          # http://localhost:3000  (login: admin / pass)
 
 ## Deploy on Hostinger (Node.js hosting)
 
-1. Upload the project (or connect via Git): `package.json`, `server.js`, `iptv-codec.js`, `iptv.iptv`, `public/`, `.env`.
+1. Upload the project (or connect via Git): `package.json`, `package-lock.json`, `server.js`, `stremio.js`, `stremio-setup.js`, `iptv-codec.js`, `iptv.iptv`, `public/`, `.env`.
    Do **not** upload `node_modules` — Hostinger runs `npm install` itself. On every start the app decodes `iptv.iptv` into `data/iptv.m3u`.
 2. Framework/backend: **Express**. Node version: 20, 22 or 24 (20.18.1 or newer; Node 18 no longer works, cheerio's `undici` needs Node 20).
 3. Start command: `npm start` (entry file `server.js`).
 4. Set environment variables in the Hostinger panel (or keep the `.env` file): at minimum `AUTH_USER` and `AUTH_PASS`, plus `TMDB_API_KEY` if you want the WatchLuna source.
-5. Hostinger provides HTTPS on your domain automatically — your login credentials are then encrypted in transit.
+5. Files written inside the app folder, `data/` included, don't survive a new deployment: Hostinger puts every build into a [new folder](https://docs.hostinger.com/node.js/file-structure). To keep the watched marks, the wishlist and "continue watching", point `WATCHED_FILE`, `WISHLIST_FILE` and `PROGRESS_FILE` to a folder outside it, e.g. `/home/<user>/domains/<domain>/.movie-proxy/watched.json`. The Stremio token is kept there automatically.
+6. Hostinger provides HTTPS on your domain automatically — your login credentials are then encrypted in transit.
 
 ## How playback resolution works
 
