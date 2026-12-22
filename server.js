@@ -2046,6 +2046,14 @@ app.get('/stremio-setup', (req, res) => {
         <li>„Stremio“ lange paspausk <b>Install</b> (<b>Įdiegti</b>).</li>
         <li>Jei programa neatsidaro, paspausk <b>Kopijuoti nuorodą</b>, „Stremio“ atverk <b>Add-ons</b> (<b>Priedai</b>), pasirink <b>Add add-on</b> ir įklijuok nuorodą.</li>
       </ol>
+      <h2>Kad lietuviški šaltiniai būtų pirmi</h2>
+      <p>„Stremio“ šaltinius rodo priedų diegimo tvarka, todėl „Torrentio“ turi būti įdiegtas vėliau už šį priedą:</p>
+      <ol>
+        <li>Įdiek „Filmai lietuviškai“.</li>
+        <li>„Stremio“ priedų skiltyje prie „Torrentio“ paspausk <b>Configure</b>. Atsidariusio puslapio su tavo nustatymais neuždaryk.</li>
+        <li>„Stremio“ pašalink „Torrentio“ (<b>Uninstall</b>).</li>
+        <li>Grįžk į „Torrentio“ puslapį ir paspausk <b>Install</b>.</li>
+      </ol>
       <h2>Android TV</h2>
       <ol>
         <li>Pirmiausia įdiek priedą kompiuteryje arba telefone, kaip aprašyta aukščiau.</li>

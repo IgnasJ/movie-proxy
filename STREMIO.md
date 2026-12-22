@@ -10,6 +10,17 @@ Nustatyti nieko nereikia. Įkėlus naują versiją į serverį:
 2. Paspausk **Įdiegti į Stremio** ir programoje patvirtink **Install**. Jei programa neatsidaro, paspausk **Kopijuoti nuorodą** ir įklijuok ją „Stremio“ priedų skiltyje.
 3. Televizoriuje prisijunk prie tos pačios „Stremio“ paskyros. Priedai persikelia kartu su ja.
 
+### Kad lietuviški šaltiniai būtų pirmi
+
+„Stremio“ šaltinius rodo priedų diegimo tvarka, o priedas savo vietos sąraše pasirinkti negali. Todėl „Torrentio“ reikia įdiegti vėliau:
+
+1. Įdiek „Filmai lietuviškai“.
+2. „Stremio“ priedų skiltyje prie „Torrentio“ paspausk **Configure**. Atsidariusio puslapio su tavo nustatymais neuždaryk.
+3. „Stremio“ pašalink „Torrentio“ (**Uninstall**).
+4. Grįžk į „Torrentio“ puslapį ir paspausk **Install**.
+
+Mokamą „Stremio“ planą turinčios paskyros eilę gali keisti ir be perdiegimo: **Settings → Content → Organize content**.
+
 **Diegimo nuoroda yra privati.** Ją turintis žmogus gali žiūrėti be svetainės slaptažodžio. Jei nuoroda nutekėjo, ištrink failą `stremio-token` (žr. žemiau), paleisk serverį iš naujo ir įdiek priedą dar kartą.
 
 ## Kas nustatoma automatiškai
