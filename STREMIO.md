@@ -1,6 +1,6 @@
 # „Filmai lietuviškai“: „Stremio“ priedas
 
-Priedas veikia tame pačiame „Movie Proxy“ serveryje. Jis prideda lietuviškai įgarsintų filmų lentyną su paieška ir rodo „8filmai“ bei „TOPfilmai“ šaltinius prie bet kurio „Stremio“ filmo. „Torrentio“ lieka kaip buvęs: abu priedai atskirai atsako pagal tą patį IMDb ID.
+Priedas veikia tame pačiame „Movie Proxy“ serveryje. Jis prideda lietuviškai įgarsintų filmų ir serialų lentynas su paieška ir rodo „8filmai“ bei „TOPfilmai“ šaltinius prie bet kurio „Stremio“ filmo ar serialo serijos. „Torrentio“ lieka kaip buvęs: abu priedai atskirai atsako pagal tą patį IMDb ID.
 
 ## Diegimas
 
@@ -9,6 +9,10 @@ Nustatyti nieko nereikia. Įkėlus naują versiją į serverį:
 1. Prisijunk prie svetainės ir šaltinių puslapyje (`/sources`) paspausk **🧩 Stremio**.
 2. Paspausk **Įdiegti į Stremio** ir programoje patvirtink **Install**. Jei programa neatsidaro, paspausk **Kopijuoti nuorodą** ir įklijuok ją „Stremio“ priedų skiltyje.
 3. Televizoriuje prisijunk prie tos pačios „Stremio“ paskyros. Priedai persikelia kartu su ja.
+
+### Atnaujinimas
+
+„Stremio“ įsimena priedo aprašą, todėl naujos lentynos ir serialai atsiranda tik atnaujinus priedą. Skiltyje **Addons** (**Priedai**) atverk „Filmai lietuviškai“ ir paspausk **Upgrade** (**Atnaujinti**). Priedo nepašalink: atnaujintas jis lieka toje pačioje eilės vietoje.
 
 ### Kad lietuviški šaltiniai būtų pirmi
 
@@ -30,13 +34,17 @@ Mokamą „Stremio“ planą turinčios paskyros eilę gali keisti ir be perdieg
 
 ## Ko tikėtis
 
-- Palaikomi tik filmai, ir tik tie, kurių kalba šaltinyje nurodyta kaip lietuvių. Garso takelis atskirai netikrinamas.
-- Tas pats filmas iš abiejų šaltinių lentynoje rodomas vieną kartą, o jį atvėrus matomi abu šaltiniai. Filmai, kurių nepavyksta patikimai susieti su IMDb, praleidžiami.
+- Rodomi filmai ir serialai, kurių kalba šaltinyje nurodyta kaip lietuvių. Garso takelis atskirai netikrinamas. Jei „8filmai“ serialo kalbos nenurodo, prie serijos rašoma „Kalba šaltinyje nenurodyta“.
+- „8filmai“ ir „TOPfilmai“ turi atskiras filmų ir serialų lentynas, kurių eilė tokia pati kaip šaltinyje: naujausi įkėlimai viršuje. Prie serialo rašomas naujausias įkeltas sezonas.
+- Bendroje lentynoje „Filmai lietuviškai“ ir paieškoje tas pats filmas iš abiejų šaltinių rodomas vieną kartą, o jį atvėrus matomi abu šaltiniai.
+- Pavadinimai, kurių nepavyksta patikimai susieti su IMDb, rodomi su šaltinio aprašymu ir serijų sąrašu. Prie jų „Torrentio“ šaltinių nebūna.
+- Kiekvienas serialo sezonas šaltiniuose yra atskiras puslapis. Jis atpažįstamas pagal TMDB numerį plakato faile, o kitaip pagal pavadinimą ir metus. Su `TMDB_API_KEY` atpažįstama daugiau ne angliškų serialų.
+- Kai kurių serialų serijos lietuviškai sukarpytos arba sunumeruotos kitaip nei IMDb. Tada prie serijos siūlomos ją apytiksliai atitinkančios šaltinio serijos su šaltinio numeriais, pavyzdžiui, „1 sezonas, 35 serija“.
 - „TOPfilmai“ filmai atpažįstami pagal IMDb arba TMDB numerį plakato faile, o senesni pagal metus ir režisierių. „8filmai“ filmai atpažįstami pagal originalų pavadinimą ir metus per „Cinemeta“.
-- Filmų aprašai laikomi iki trijų dienų. Vaizdo nuorodos greitai nustoja galioti, todėl kuriamos paspaudus filmą. Dėl to veikia ir „Stremio“ tęsimas po kelių dienų.
+- Aprašai laikomi iki trijų dienų. Vaizdo nuorodos greitai nustoja galioti, todėl kuriamos paspaudus filmą. Dėl to veikia ir „Stremio“ tęsimas po kelių dienų.
 - Vaizdas eina per tavo serverį ir naudoja jo duomenų srautą.
 - Vienam šaltiniui siunčiamos ne daugiau kaip dvi užklausos vienu metu, nes dažnai kreipiantis šaltinis užblokuoja serverio adresą. Todėl pirmą kartą atverta lentyna gali užsipildyti ne visa.
-- Jei filmo nepavyksta paleisti tiesiogiai, siūloma „Atidaryti naršyklėje“. Kai kurie televizoriai tokių nuorodų neatidaro.
+- Jei filmo ar serijos nepavyksta paleisti tiesiogiai, siūloma „Atidaryti naršyklėje“. Kai kurie televizoriai tokių nuorodų neatidaro.
 
 ## Patikra
 

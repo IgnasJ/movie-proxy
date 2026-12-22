@@ -18,8 +18,6 @@ function provider(name, cards) {
   const p = {
     name,
     cards,
-    list: async (query, page) => (query || page === 1 ? p.cards : []),
-    detail: async slug => ({ lang: 'Lietuvių k.', ...p.cards.find(c => c.slug === slug), kind: 'movie' }),
     media: async () => file(),
     web: movie => 'https://example.org/' + movie.slug,
   };
@@ -33,7 +31,8 @@ async function start(t, opts = {}) {
   };
   for (const s of Object.values(sources)) {
     s.list = async (query, page) => (query || page === 1 ? s.cards : []);
-    s.detail = async slug => ({ lang: 'Lietuvių k.', ...s.cards.find(c => c.slug === slug), kind: 'movie' });
+    s.detail = async (slug, type) => ({ lang: 'Lietuvių k.', ...s.cards.find(c => c.slug === slug), kind: type });
+    s.episodes = async () => [];
   }
   const metadata = async () => ({ meta, metas: [meta] });
   const app = express();
@@ -51,7 +50,9 @@ async function start(t, opts = {}) {
   }
   const streams = async (movie = id) => (await json('stream/movie/' + movie + '.json')).streams;
   const names = async movie => (await streams(movie)).map(s => s.name);
-  return { sources, get, json, streams, names };
+  const shelf = async route => (await json('catalog/' + route + '.json')).metas.map(m => [m.id, m.name]);
+  const episode = async key => (await json('stream/series/' + key + '.json')).streams;
+  return { sources, get, json, streams, names, shelf, episode };
 }
 
 test('without a token every route is closed', async t => {
@@ -59,7 +60,7 @@ test('without a token every route is closed', async t => {
   for (const key of [token, 'undefined', '']) assert.equal((await get('manifest.json', key)).status, 404);
 });
 
-test('manifest uses IMDb movie IDs, CORS and private token on every resource', async t => {
+test('manifest uses IMDb IDs, CORS and private token on every resource', async t => {
   const { get, json } = await start(t);
   const routes = ['manifest.json', 'catalog/movie/filmai-lt.json', 'stream/movie/' + id + '.json', 'play/eight/matrica-online.mp4'];
   for (const route of routes) {
@@ -69,11 +70,18 @@ test('manifest uses IMDb movie IDs, CORS and private token on every resource', a
     assert.equal(preflight.headers.get('access-control-allow-origin'), '*');
   }
   const manifest = await json('manifest.json');
-  assert.deepEqual(manifest.types, ['movie']);
-  assert.deepEqual(manifest.resources[1], { name: 'stream', types: ['movie'], idPrefixes: ['tt'] });
-  assert.equal(manifest.catalogs[0].id, 'filmai-lt');
+  assert.deepEqual(manifest.types, ['movie', 'series']);
+  assert.deepEqual(manifest.resources[2], { name: 'stream', types: ['movie', 'series'], idPrefixes: ['tt', 'filmailt:'] });
+  assert.deepEqual(manifest.catalogs.map(c => [c.type, c.id, c.name]), [
+    ['movie', 'filmai-lt', 'Filmai lietuviškai'], ['series', 'serialai-lt', 'Serialai lietuviškai'],
+    ['movie', 'nauji-eight', '8filmai'], ['movie', 'nauji-top', 'TOPfilmai'],
+    ['series', 'nauji-eight', '8filmai'], ['series', 'nauji-top', 'TOPfilmai'],
+  ]);
   assert.ok(!JSON.stringify(manifest).includes(token));
-  assert.equal((await get('stream/series/' + id + '.json')).status, 404);
+  assert.equal((await get('catalog/series/filmai-lt.json')).status, 404);
+  for (const key of [id, id + ':0:1', id + ':1', 'filmailt:other:x:1', 'filmailt:eight:../x:1']) {
+    assert.deepEqual(await json('stream/series/' + encodeURIComponent(key) + '.json'), { streams: [] });
+  }
 });
 
 test('one catalog card for both sources, and the browser fallback is labelled', async t => {
@@ -165,12 +173,12 @@ test('only Lithuanian audio is offered', async t => {
   }
 });
 
-test('ambiguous matches are excluded, and a failed source cannot hide the other one', async t => {
-  const { sources, json, streams } = await start(t, { metadata: async () => ({
+test('an ambiguous match gets no IMDb ID, and a failed source cannot hide the other one', async t => {
+  const { sources, shelf, streams } = await start(t, { metadata: async () => ({
     meta, metas: [meta, { ...meta, id: 'tt0000002' }],
   }) });
   sources.top.list = async () => { throw Error('offline'); };
-  assert.deepEqual(await json('catalog/movie/filmai-lt.json'), { metas: [] });
+  assert.deepEqual(await shelf('movie/filmai-lt'), [['filmailt:eight:matrica-online', 'Matrica']]);
   sources.eight.media = async () => { throw Error('unavailable'); };
   const found = await streams();
   assert.equal(found.length, 1);
@@ -259,4 +267,170 @@ test('film metadata survives a restart, playback links are not written to disk',
   const second = await start(t, { cacheFile });
   second.sources.top.detail = second.sources.eight.detail = async () => { throw Error('must come from the cache'); };
   assert.equal((await second.json('catalog/movie/filmai-lt.json')).metas.length, 1);
+});
+
+/* ---------------------------------- series --------------------------------- */
+
+const showId = 'tt17491088';
+const season = (n, year, extra = {}) => ({
+  kind: 'serialai', slug: `diplomate-${n}-sezonas`, title: `Diplomatė ${n} sezonas`, year: String(year), ...extra,
+});
+const episodes = (count, from = 1) => async () => Array.from({ length: count }, (_, i) =>
+  ({ label: `${from + count - 1 - i} Serija LT`, player: { n: from + count - 1 - i } }));   // newest first
+const show = (seasons, extra = {}) => ({ meta: {
+  id: showId, type: 'series', name: 'The Diplomat', year: '2023–', moviedb_id: 203857, ...extra,
+  videos: [{ season: 0, episode: 1, released: '2020-01-01' }].concat(Object.entries(seasons).flatMap(([n, [count, year]]) =>
+    Array.from({ length: count }, (_, i) => ({ season: +n, episode: i + 1, released: year + '-04-20T00:00:00Z' })))),
+} });
+const about = found => found.map(s => s.description.split('\n')[0].replace(/^.*?, /, ''));
+
+test('an episode comes from the page of its season and plays through its own link', async t => {
+  const { sources, episode, get } = await start(t, { metadata: async () => show({ 1: [8, 2023], 2: [6, 2024] }) });
+  sources.eight.cards = [season(1, 2023, { original: 'The Diplomat' }), season(2, 2024, { original: 'The Diplomat Season 2' })];
+  sources.top.cards = [season(2, 2024, { tmdbId: '203857' }), season(1, 2023, { tmdbId: '203857' })];
+  sources.eight.episodes = sources.top.episodes = episodes(6);
+  let played;
+  sources.top.media = async item => { played = [item.slug, item.player.n]; return file(5); };
+  const found = await episode(showId + ':2:5');
+  assert.deepEqual(found.map(s => s.name), ['🇱🇹 8filmai', '🇱🇹 TOPfilmai']);
+  assert.equal(found[1].description, 'Diplomatė, 2 sezonas, 5 serija\nLietuviškai įgarsinta · 734 MB');
+  assert.equal(found[1].url, `${origin}/stremio/${token}/play/top/diplomate-2-sezonas/5.mp4`);
+  assert.equal(found[1].behaviorHints.bingeGroup, 'filmai-lt-top');
+  assert.deepEqual(played, ['diplomate-2-sezonas', 5]);
+  const res = await get('play/top/diplomate-2-sezonas/5.mp4');
+  assert.equal(res.headers.get('location'), origin + '/stream/v.mp4?u=5');
+  assert.equal((await get('play/top/diplomate-2-sezonas/7.mp4')).status, 404);
+  assert.deepEqual(await episode(showId + ':3:1'), []);
+});
+
+test('other shows, other years and foreign audio are not offered as an episode', async t => {
+  for (const [card, offered] of [
+    [{ original: 'The Diplomat 1 Season' }, 1], [{ original: 'Prison Break' }, 0], [{ original: 'The Diplomat', year: '2015' }, 0],
+    [{ tmdbId: '1' , original: 'The Diplomat' }, 0], [{ tmdbId: '203857', year: '2015' }, 1],
+    [{ tmdbId: '203857', lang: 'Anglų k.' }, 0], [{ original: 'The Diplomat', year: '' }, 1],
+  ]) {
+    const { sources, episode } = await start(t, { metadata: async () => show({ 1: [8, 2023] }) });
+    sources.eight.cards = [];
+    // like TOPfilmai: the original name and language stand only on the page
+    const { original, lang, ...listed } = { ...season(1, 2023), ...card };
+    sources.top.cards = [listed];
+    sources.top.detail = async (slug, type) => ({ ...listed, original, lang: lang ?? 'Lietuvių k.', kind: type });
+    sources.top.episodes = episodes(8);
+    assert.equal((await episode(showId + ':1:1')).length, offered, JSON.stringify(card));
+  }
+});
+
+test('a show is also found by its other names, the other source and a second page of results', async t => {
+  const tmdb = { imdbId: async () => showId, titles: async () => ['Diplomatka', 'Diplomatė'], search: async () => [] };
+  const listen = source => { const asked = []; const list = source.list; source.list = async (q, p) => { asked.push(q); return list(q, p); }; return asked; };
+  const only = (source, wanted) => { source.list = async q => (q === wanted ? source.cards : []); };
+
+  const named = await start(t, { tmdb, metadata: async () => show({ 1: [8, 2023] }) });
+  named.sources.top.cards = [];
+  named.sources.eight.cards = [season(1, 2023)];
+  named.sources.eight.episodes = episodes(8);
+  only(named.sources.eight, 'Diplomatė');
+  assert.equal((await named.episode(showId + ':1:1')).length, 1, 'by the Lithuanian name on TMDB');
+
+  const twin = await start(t, { metadata: async () => show({ 1: [8, 2023] }) });
+  twin.sources.top.cards = [season(1, 2023, { tmdbId: '203857' })];
+  twin.sources.eight.cards = [season(1, 2023)];
+  twin.sources.eight.episodes = twin.sources.top.episodes = episodes(8);
+  only(twin.sources.eight, 'Diplomatė');
+  assert.equal((await twin.episode(showId + ':1:1')).length, 2, 'by the name on the other source');
+
+  const long = await start(t, { metadata: async () => show(Object.fromEntries([...Array(12)].map((_, i) => [i + 1, [8, 2023 + i]]))) });
+  long.sources.eight.cards = [];
+  const all = Array.from({ length: 12 }, (_, i) => season(i + 1, 2023 + i, { tmdbId: '203857' })).reverse();
+  long.sources.top.cards = all;
+  long.sources.top.episodes = episodes(8);
+  long.sources.top.list = async q => (q === 'Diplomatė 1 sezonas' ? all.slice(-1) : all.slice(0, 10));
+  const asked = listen(long.sources.top);
+  assert.deepEqual(about(await long.episode(showId + ':1:3')), ['1 sezonas, 3 serija']);
+  await long.episode(showId + ':1:4');
+  assert.equal(asked.length, 3, 'the next episode needs no new search');
+});
+
+test('episodes are matched when the source numbers or cuts them differently', async t => {
+  const lookup = async (seasons, pages, key) => {
+    const { sources, episode } = await start(t, { metadata: async () => show(seasons) });
+    sources.eight.cards = [];
+    sources.top.cards = Object.keys(pages).map(n => season(n, seasons[n][1], { tmdbId: '203857' }));
+    sources.top.episodes = async slug => episodes(pages[slug.match(/\d+/)[0]])();
+    return about(await episode(`${showId}:${key}`));
+  };
+  // one long first season on the source
+  assert.deepEqual(await lookup({ 1: [32, 2007], 2: [21, 2007], 3: [300, 2008] }, { 1: 335 }, '2:3'), ['1 sezonas, 35 serija']);
+  // a two-hour episode cut in three, over both seasons
+  assert.deepEqual(await lookup({ 1: [17, 2019], 2: [4, 2019] }, { 1: 63 }, '1:2'),
+    ['1 sezonas, 4 serija', '1 sezonas, 5 serija', '1 sezonas, 6 serija']);
+  assert.deepEqual(await lookup({ 1: [17, 2019], 2: [4, 2019] }, { 1: 63 }, '2:4'),
+    ['1 sezonas, 61 serija', '1 sezonas, 62 serija', '1 sezonas, 63 serija']);
+  // a small surplus stays within reach of the last episode
+  assert.deepEqual(await lookup({ 1: [8, 2023], 2: [6, 2024] }, { 1: 10, 2: 6 }, '1:7'), ['1 sezonas, 7 serija']);
+  assert.deepEqual(await lookup({ 1: [8, 2023], 2: [6, 2024] }, { 1: 10, 2: 6 }, '1:8'),
+    ['1 sezonas, 8 serija', '1 sezonas, 9 serija', '1 sezonas, 10 serija']);
+  // a season still being published, and one the source doesn't have
+  assert.deepEqual(await lookup({ 1: [8, 2023], 2: [6, 2024] }, { 1: 3 }, '1:4'), []);
+  assert.deepEqual(await lookup({ 1: [8, 2023], 2: [6, 2024] }, { 1: 8 }, '2:1'), []);
+});
+
+test('episode labels of every kind are understood', async t => {
+  const { sources, episode } = await start(t, { metadata: async () => show({ 1: [20, 2023] }) });
+  sources.eight.cards = [];
+  sources.top.cards = [season(1, 2023, { tmdbId: '203857' })];
+  sources.top.episodes = async () => ['Serija 1', '2 Serija LT', '3-4 serija', 'Anonsas', undefined].map(label => ({ label }));
+  const at = async n => about(await episode(`${showId}:1:${n}`));
+  assert.deepEqual(await at(1), ['1 sezonas, 1 serija']);
+  assert.deepEqual(await at(2), ['1 sezonas, 2 serija']);
+  assert.deepEqual(await at(4), ['1 sezonas, 3-4 serijos']);
+  assert.deepEqual(await at(5), []);
+});
+
+test('each source has its own shelves in its own order, with nothing left out', async t => {
+  const { sources, json, shelf } = await start(t, { metadata: async route => (route.startsWith('meta/series')
+    ? show({ 1: [8, 2023], 2: [6, 2024], 3: [8, 2025] }) : { metas: route.includes('Matrix') ? [meta] : [show({}).meta] }) });
+  const unknown = { ...film, slug: 'naujas', title: 'Naujas filmas', original: 'Nobody Knows', year: '2026' };
+  sources.eight.cards = [unknown, film, season(3, 2025, { original: 'The Diplomat' }), season(9, 2026, { original: 'The Diplomat' }), season(2, 2024)];
+  sources.top.cards = [topFilm];
+  assert.deepEqual(await shelf('movie/nauji-eight'), [['filmailt:eight:naujas', 'Naujas filmas'], [id, 'Matrica']]);
+  assert.deepEqual(await shelf('movie/nauji-top'), [[id, 'Matrica']]);
+  // the newest season stands for the show; one that Stremio doesn't list has a card of its own
+  assert.deepEqual(await shelf('series/nauji-eight'),
+    [[showId, 'Diplomatė (3 sezonas)'], ['filmailt:eight:diplomate-9-sezonas', 'Diplomatė (9 sezonas)']]);
+  assert.deepEqual(await shelf('series/nauji-top'), []);
+  assert.deepEqual((await shelf('series/serialai-lt/search=diplomate')).map(m => m[1]), ['Diplomatė', 'Diplomatė (9 sezonas)']);
+  assert.deepEqual((await json('catalog/movie/nauji-eight/skip=2.json')).metas, []);
+});
+
+test('a show with another name on Cinemeta is recognised by the TMDB number', async t => {
+  for (const [tmdbId, expected] of [['203857', showId], ['5', 'filmailt:top:diplomate-2-sezonas']]) {
+    const found = show({ 1: [8, 2023], 2: [6, 2024] }, { name: 'My Siblings' });
+    const { sources, shelf } = await start(t, { metadata: async route => (route.startsWith('meta/') ? found : { metas: [found.meta] }) });
+    sources.top.cards = [season(2, 2024, { original: 'Kardeşlerim 2 Season', tmdbId })];
+    assert.deepEqual(await shelf('series/nauji-top'), [[expected, 'Diplomatė (2 sezonas)']]);
+  }
+});
+
+test('a title unknown to IMDb opens with details and streams of our own', async t => {
+  const { sources, get, json, episode, streams } = await start(t);
+  sources.eight.cards = [film, season(1, 2024, { description: 'Aprašymas' })];
+  sources.eight.episodes = episodes(3);
+  const key = 'filmailt:eight:diplomate-1-sezonas';
+  const { meta: page } = await json(`meta/series/${encodeURIComponent(key)}.json`);
+  assert.deepEqual([page.id, page.name, page.description], [key, 'Diplomatė (1 sezonas)', 'Aprašymas']);
+  assert.deepEqual(page.videos.map(v => [v.id, v.title, v.season, v.episode]),
+    [1, 2, 3].map(n => [`${key}:${n}`, `${n} serija`, 1, n]));
+  assert.deepEqual(about(await episode(key + ':2')), ['1 sezonas, 2 serija']);
+  assert.deepEqual(await episode(key + ':4'), []);
+  assert.equal((await json('meta/movie/filmailt:eight:matrica-online.json')).meta.name, 'Matrica');
+  assert.match((await streams('filmailt:eight:matrica-online'))[0].url, /play\/eight\/matrica-online\.mp4$/);
+  for (const other of [showId, 'filmailt:other:x']) assert.equal((await get(`meta/series/${other}.json`)).status, 404);
+});
+
+test('a series without a stated language is marked as such', async t => {
+  const { sources, episode } = await start(t);
+  sources.eight.cards = [season(1, 2024, { assumed: true })];
+  sources.eight.episodes = episodes(1);
+  assert.match((await episode('filmailt:eight:diplomate-1-sezonas:1'))[0].description, /Kalba šaltinyje nenurodyta/);
 });

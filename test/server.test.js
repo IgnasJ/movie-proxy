@@ -10,12 +10,27 @@ const { after, before, test } = require('node:test');
 
 const VIDEO = crypto.randomBytes(200_000);
 const token = 'k'.repeat(40);
+// Season pages as each source builds them
+const PAGES = {
+  '/serialai/diplomate-2-sezonas-online/?old': `<div class="sheader"><div class="poster"><img src="/t/p/w185/x.jpg"></div>
+    <div class="data"><h1>Diplomatė 2 Sezonas</h1><div class="extra"><span class="date">2024</span></div></div></div>
+    <ul id="playeroptions">${[1, 2].map(n => `<li class="clickable"><span class="title">${n} Serija</span></li>
+      <div class="collapse"><ul><li class="dooplay_player_option" data-post="7" data-type="stream-tv" data-nume="${n}">
+      <span class="title">1 Serveris</span><span class="server">STREAMT</span></li></ul></div>`).join('')}</ul>`,
+  '/serialas-diplomate-1-sezonas-2023-online': `<meta name="description" content="Serialas Diplomatė 1 sezonas (The Diplomat 1 Season, 2023) – žiūrėkite">
+    <div class="zfx__main-header"><h1>Diplomatė 1 sezonas</h1></div><div class="zfx__img"><img src="/uploads/poster-203857-s1.webp"></div>
+    <ul class="zfx__list"><li><span>Metai:</span><a>2023</a></li><li><span>Kalba:</span></li></ul>
+    <script>rdPlayer("player", "new", "8", "1.a", "")</script>`,
+  '/engine/modules/rd-link.php?id=8': JSON.stringify({ file: [3, 2, 1].map(n => ({ title: n + ' Serija LT', file: `https://cdn.example/s01e0${n}.mp4` })) }),
+};
 let base, cookie, upstream, child, dir, served = 0;
 
 const listen = server => new Promise(resolve => server.listen(0, '127.0.0.1', () => resolve(server.address().port)));
 
 before(async () => {
   upstream = http.createServer((req, res) => {
+    const page = PAGES[req.url.split('&')[0]];
+    if (page) return res.end(page);
     if (req.url !== '/film.mp4') return res.writeHead(404).end();
     const m = (req.headers.range || '').match(/^bytes=(\d+)-(\d*)$/);
     const from = m ? +m[1] : 0, to = m && m[2] ? +m[2] : VIDEO.length - 1;
@@ -108,4 +123,15 @@ test('/stream serves only signed URLs, with ranges, HEAD and CORS', async () => 
   assert.equal(head.headers.get('content-length'), '200000');
   assert.equal(head.headers.get('accept-ranges'), 'bytes');
   assert.equal(served, 1, 'HEAD must not download the film');
+});
+
+test('season pages of both sources open in the add-on with their episodes', async () => {
+  const meta = async id => (await (await get(`/stremio/${token}/meta/series/${id}.json`)).json()).meta;
+  const eight = await meta('filmailt:eight:diplomate-2-sezonas-online');
+  assert.deepEqual([eight.name, eight.releaseInfo, eight.videos.map(v => v.title)], ['Diplomatė (2 sezonas)', '2024', ['1 serija', '2 serija']]);
+  const top = await meta('filmailt:top:serialas-diplomate-1-sezonas-2023-online');
+  assert.deepEqual([top.name, top.releaseInfo, top.videos.map(v => v.episode)], ['Diplomatė (1 sezonas)', '2023', [1, 2, 3]]);
+  const res = await get(`/stremio/${token}/stream/series/filmailt:eight:diplomate-2-sezonas-online:2.json`);
+  const [stream] = (await res.json()).streams;
+  assert.equal(stream.externalUrl, 'https://filmai.example.org/t/serialai/diplomate-2-sezonas-online');
 });

@@ -1497,23 +1497,34 @@ const SOURCE_BY_PROVIDER = id => Object.values(SOURCES).find(s => s.provider.id 
 
 /* ------------------------------- Stremio add-on ------------------------------
    stremio.js holds the add-on itself; here it gets the two Lithuanian sources.
-   Film slugs are passed around decoded and encoded again for each request. */
+   Slugs are passed around decoded and encoded again for each request. */
 
 function decodeSlug(slug) {
   try { return decodeURIComponent(slug); } catch { return slug; }
 }
 
 // TOPfilmai names its poster files after the film: "…-tt39316936-poster.webp"
-// (IMDb) or "693134_poster_….jpg" (TMDB). The oldest ones are a bare hash.
+// (IMDb) or "693134_poster_….jpg" (TMDB), and after the show and season:
+// "poster-203857-s3.webp" (TMDB). The oldest ones are a bare hash.
 function posterIds(poster) {
   return {
     imdbId: poster.match(/\btt\d{7,10}\b/)?.[0],
-    tmdbId: poster.match(/\/(\d{1,8})_poster_/)?.[1],
+    tmdbId: poster.match(/\/(\d{1,8})_poster_/)?.[1] || poster.match(/\/poster-(\d{1,8})-s?\d{1,2}\./)?.[1],
   };
 }
 
-async function stremioCards(provider, prefix, query, page) {
-  const items = query ? await provider.search(query) : (await provider.archive('filmas', page)).items;
+// The original name stands only in the page's description for search engines:
+// "Serialas Diplomatė 3 sezonas (The Diplomat 3 Season, 2025) – žiūrėkite…"
+function tfOriginal(html) {
+  const text = cheerio.load(html)('meta[name="description"]').attr('content') || '';
+  return text.match(/\(([^()]*(?:\([^()]*\)[^()]*)*), \d{4}(?:-\d{4})?\)/)?.[1].trim() || '';
+}
+
+// `type` is "movie" or "series", `types` holds the source's path for each
+async function stremioCards(provider, types, query, page, type) {
+  const prefix = `/t/${types[type]}/`;
+  const items = query ? await provider.search(query)
+    : (await provider.archive(type === 'series' ? 'serialai' : 'filmas', page)).items;
   return items.filter(c => c.url.startsWith(prefix))
     .map(c => ({ ...c, slug: decodeSlug(c.url.slice(prefix.length)) }));
 }
@@ -1524,7 +1535,8 @@ async function stremioCards(provider, prefix, query, page) {
 // failure throws, so the add-on tries again rather than remember it. The size
 // can't prove that the film is whole.
 const MIN_FILM_BYTES = 32 * 1024 * 1024;
-async function stremioFile(url, referer, headers = {}) {
+const MIN_EPISODE_BYTES = 4 * 1024 * 1024;   // cartoons run for a few minutes
+async function stremioFile(url, referer, headers = {}, min = MIN_FILM_BYTES) {
   const up = await openUpstream(await resolveCdn(url, referer), {
     headers: { 'User-Agent': UA, Referer: referer, Accept: '*/*', ...headers, Range: 'bytes=0-0' },
   });
@@ -1533,7 +1545,7 @@ async function stremioFile(url, referer, headers = {}) {
   const bytes = Number(String(up.header('content-range') || '').match(/\/(\d+)$/)?.[1]);
   if (up.status === 404 || up.status === 410) return false;
   if (up.status !== 206 || !bytes) throw new Error(`vaizdo serveris grąžino ${up.status}`);
-  if (bytes < MIN_FILM_BYTES) {
+  if (bytes < min) {
     console.log(`stremio: vietoj filmo ${bytes} B failas — ${new URL(url).pathname}`);
     return null;
   }
@@ -1544,52 +1556,94 @@ async function stremioFile(url, referer, headers = {}) {
 const stremioAccess = stremioSetup.loadToken(__dirname);
 const stremioOrigin = stremioSetup.publicOrigin(__dirname);
 
+const EIGHT_TYPES = { movie: 'filmas', series: 'serialai' };
+const TF_TYPES = { movie: 'tff', series: 'tfs' };
+
+// The Streamtape server among a film's or an episode's 8filmai servers: the one
+// that can be played without a browser.
+function eightPlayer(servers) {
+  const tape = (servers || []).find(s => !s.isTrailer && /STREAMT/i.test(s.tag));
+  const q = tape && new URL(tape.play, 'http://localhost').searchParams;
+  return q && { post: q.get('post'), type: q.get('type'), nume: q.get('nume') };
+}
+
+async function tfEpisodes(slug) {
+  const { pl } = await tfPlaylist(enc(slug));
+  if (pl?.kind !== 'series') throw new Error('serijų sąrašas negautas');
+  // older lists name the episode in `comment`
+  return pl.list.map(e => ({ label: e.title || e.comment, player: { file: e.file } }));
+}
+
 stremioRouter.use(require('./stremio')({
   token: stremioAccess.token,
   originOf: stremioOrigin,
   cacheFile: stremioAccess.dir && path.join(stremioAccess.dir, 'stremio-cache.json'),
+  tmdb: TMDB_KEY ? {
+    imdbId: async (type, id) =>
+      (await tmdb(`/${type === 'series' ? 'tv' : 'movie'}/${enc(id)}/external_ids`)).imdb_id,
+    async titles(id) {
+      const show = await tmdb(`/tv/${enc(id)}?language=lt-LT`);
+      return [show.original_name, show.name];
+    },
+    async search(name) {
+      const { results } = await tmdb('/search/tv?language=lt-LT&query=' + enc(name));
+      const same = (results || []).filter(r => [r.original_name, r.name].some(n =>
+        String(n).toLowerCase() === name.toLowerCase())).slice(0, 3);
+      return Promise.all(same.map(async r => (await tmdb(`/tv/${r.id}/external_ids`)).imdb_id));
+    },
+  } : null,
   sources: {
     eight: {
       name: '8filmai',
       originals: true,   // cards and pages carry the original title
-      list: (query, page) => stremioCards(EIGHT, '/t/filmas/', query, page),
-      async detail(slug) {
-        const d = await EIGHT.detail('filmas', slug);
-        const tape = (d.servers || []).find(s => !s.isTrailer && /STREAMT/i.test(s.tag));
-        const q = tape && new URL(tape.play, 'http://localhost').searchParams;
+      list: (query, page, type) => stremioCards(EIGHT, EIGHT_TYPES, query, page, type),
+      async detail(slug, type) {
+        const d = await EIGHT.detail(EIGHT_TYPES[type], slug);
         return {
-          ...d, poster: d.poster.replace('/t/p/w185/', '/t/p/w342/'),
-          player: q && { post: q.get('post'), type: q.get('type'), nume: q.get('nume') },
+          ...d, poster: d.poster.replace('/t/p/w185/', '/t/p/w342/'), player: eightPlayer(d.servers),
+          // the whole site is dubbed, so a series without a language is offered
+          // too, but marked as unconfirmed
+          ...(type === 'series' && !d.lang ? { lang: 'LT', assumed: true } : {}),
         };
       },
-      async media(movie) {
-        if (!movie.player) return null;
-        const embed = await EIGHT.play(movie.player);
+      episodes: async slug => ((await EIGHT.detail('serialai', slug)).episodes || [])
+        .map(e => ({ label: e.label, player: eightPlayer(e.servers) })),
+      async media(item) {
+        if (!item.player) return null;
+        const embed = await EIGHT.play(item.player);
         if (!isStreamtapeHost(new URL(embed).host)) return null;
         const file = await resolveStreamtapeMp4(embed);
         if (!file) throw new Error('Streamtape nuoroda nerasta');
-        return stremioFile(file.url, file.referer);
+        return stremioFile(file.url, file.referer, {}, item.from ? MIN_EPISODE_BYTES : MIN_FILM_BYTES);
       },
-      web: (movie, origin) => origin + '/t/filmas/' + enc(movie.slug),
+      web: (item, origin) => `${origin}/t/${EIGHT_TYPES[item.type]}/${enc(item.slug)}`,
     },
     top: {
       name: 'TOPfilmai',
       credits: true,     // pages name the director
-      list: async (query, page) => (await stremioCards(TF, '/t/tff/', query, page))
+      // its search ignores words this short, and "9-1-1" is three of them
+      list: async (query, page, type) => (await stremioCards(TF, TF_TYPES, query.replace(/(?<=\d)-(?=\d)/g, ''), page, type))
         .map(c => ({ ...c, ...posterIds(c.poster) })),
       // Metadata only: the playback link is asked for when it is needed.
-      async detail(slug) {
-        const d = tfParseDetail(await tfGet('/' + enc(slug)));
-        return { ...d, ...posterIds(d.poster), kind: 'movie' };
+      async detail(slug, type) {
+        const html = await tfGet('/' + enc(slug));
+        const d = tfParseDetail(html);
+        // some series have the language only on their episodes: "8 Serija LT"
+        if (type === 'series' && !d.lang && (await tfEpisodes(slug)).every(e => /\bLT\b/.test(e.label))) d.lang = 'LT';
+        return { ...d, original: tfOriginal(html), ...posterIds(d.poster), kind: type };
       },
-      async media(movie) {
-        const { pl } = await tfPlaylist(enc(movie.slug));
-        if (!pl) throw new Error('vaizdo nuoroda negauta');
-        if (pl.kind !== 'movie' || !isTfCdn(pl.file)) return null;
-        return stremioFile(pl.file, TF_STREAM_REFERER, TF_MEDIA_HEADERS);
+      episodes: tfEpisodes,
+      async media(item) {
+        let file = item.player?.file;
+        if (!item.from) {
+          const { pl } = await tfPlaylist(enc(item.slug));
+          if (!pl) throw new Error('vaizdo nuoroda negauta');
+          file = pl.kind === 'movie' && pl.file;
+        }
+        if (!file || !isTfCdn(file)) return null;
+        return stremioFile(file, TF_STREAM_REFERER, TF_MEDIA_HEADERS, item.from ? MIN_EPISODE_BYTES : MIN_FILM_BYTES);
       },
-      fromTmdb: TMDB_KEY ? async id => (await tmdb(`/movie/${enc(id)}/external_ids`)).imdb_id : null,
-      web: movie => TOPFILMAI + '/' + enc(movie.slug),
+      web: item => TOPFILMAI + '/' + enc(item.slug),
     },
   },
 }));
@@ -2030,7 +2084,7 @@ app.get('/stremio-setup', (req, res) => {
   res.send(layout('Stremio priedas', `
     <div class="setup">
       <h1>🧩 Stremio priedas „Filmai lietuviškai“</h1>
-      <p>Lietuviškai įgarsinti filmai iš „8filmai“ ir „TOPfilmai“ tavo „Stremio“ programėlėje. „Torrentio“ ir kiti priedai veikia kaip veikę.</p>
+      <p>Lietuviškai įgarsinti filmai ir serialai iš „8filmai“ ir „TOPfilmai“ tavo „Stremio“ programėlėje. „Torrentio“ ir kiti priedai veikia kaip veikę.</p>
       ${notes}
       ${token ? `
       <div class="watch">
@@ -2046,6 +2100,8 @@ app.get('/stremio-setup', (req, res) => {
         <li>„Stremio“ lange paspausk <b>Install</b> (<b>Įdiegti</b>).</li>
         <li>Jei programa neatsidaro, paspausk <b>Kopijuoti nuorodą</b>, „Stremio“ atverk <b>Add-ons</b> (<b>Priedai</b>), pasirink <b>Add add-on</b> ir įklijuok nuorodą.</li>
       </ol>
+      <h2>Jei priedą jau turi</h2>
+      <p>Naujos lentynos ir serialai atsiranda tik atnaujinus priedą. „Stremio“ skiltyje <b>Addons</b> (<b>Priedai</b>) atverk „Filmai lietuviškai“ ir paspausk <b>Upgrade</b> (<b>Atnaujinti</b>). Nepašalink jo: atnaujintas priedas lieka toje pačioje vietoje, tad „Torrentio“ iš naujo diegti nereikia.</p>
       <h2>Kad lietuviški šaltiniai būtų pirmi</h2>
       <p>„Stremio“ šaltinius rodo priedų diegimo tvarka, todėl „Torrentio“ turi būti įdiegtas vėliau už šį priedą:</p>
       <ol>
@@ -2062,8 +2118,9 @@ app.get('/stremio-setup', (req, res) => {
       </ol>
       <h2>Kaip naudotis</h2>
       <ul>
-        <li>Pradžios lange ir skiltyje <b>Discover</b> atsiras lentyna „Filmai lietuviškai“.</li>
-        <li>Atvėrus bet kurį filmą, šaltinių sąraše „🇱🇹 8filmai“ ir „🇱🇹 TOPfilmai“ rodomi šalia „Torrentio“, jei filmas įgarsintas lietuviškai.</li>
+        <li>Pradžios lange ir skiltyje <b>Discover</b> atsiras bendra lentyna „Filmai lietuviškai“ ir atskiros „8filmai“ bei „TOPfilmai“ filmų ir serialų lentynos. Jose naujausi įkėlimai yra viršuje.</li>
+        <li>Atvėrus bet kurį filmą ar serialo seriją, šaltinių sąraše „🇱🇹 8filmai“ ir „🇱🇹 TOPfilmai“ rodomi šalia „Torrentio“, jei šaltinis ją turi lietuviškai.</li>
+        <li>Paieška ieško abiejuose šaltiniuose, tinka ir lietuviški pavadinimai.</li>
       </ul>
       <p><a class="btn alt" href="/sources">‹ Grįžti</a></p>
     </div>

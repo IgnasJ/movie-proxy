@@ -2,7 +2,7 @@
 
 TV-friendly proxy UI for movie/TV streaming sites. Node.js + Express, no build step. Supports three interchangeable sources, chosen after login.
 
-The built-in [private Stremio add-on](STREMIO.md) puts the Lithuanian-dubbed films of 8filmai and TOPfilmai into one searchable catalog in Stremio and offers their streams next to other add-ons (Torrentio). It needs no configuration: log in, open **Sources → 🧩 Stremio** (`/stremio-setup`) and press **Įdiegti į Stremio**.
+The built-in [private Stremio add-on](STREMIO.md) puts the Lithuanian-dubbed films and series of 8filmai and TOPfilmai into Stremio, with a shelf of new uploads for each source and a shared search, and offers their streams next to other add-ons (Torrentio). It needs no configuration: log in, open **Sources → 🧩 Stremio** (`/stremio-setup`) and press **Įdiegti į Stremio**.
 
 ## Sources
 
