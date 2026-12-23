@@ -403,7 +403,7 @@ function parseM3U(text) {
         name: (ci >= 0 ? line.slice(ci + 1).trim() : '') || attrs['tvg-name'] || 'Kanalas',
         group: attrs['group-title'] || '',
         logo: attrs['tvg-logo'] || '',
-        // tvg-id doubles as the iptvx.one EPG slug ([a-z0-9-]); empty = no guide
+        // tvg-id doubles as the epgx.net (XMLTV) channel id ([a-z0-9-]); empty = no guide
         epg: /^[a-z0-9-]+$/.test(attrs['tvg-id'] || '') ? attrs['tvg-id'] : '',
         // licensed embed player to fall back to when the clean HLS turns out to
         // be DRM-encrypted (e.g. SAMPLE-AES/FairPlay on sports) — see iptv.js
@@ -522,89 +522,104 @@ function iframeSrcOf(u) {
   return /\/embed[-/]|\.html?(\?|$)/i.test(u) ? u : null;
 }
 
-/* ------------------------------- EPG (iptvx.one) -----------------------------
-   The channel's tvg-id is an iptvx.one slug; we scrape its program page
-   (https://epg.iptvx.one/id/<slug>) into a flat list of {start,title,desc}.
-   Times on that page are Moscow time (fixed UTC+3, no DST) — equal to Vilnius
-   in summer but an hour ahead in winter — so each start is converted to
-   Vilnius-local (epgToVilnius). We return naive local datetimes, which is what
-   the TV/iPad shows, and let the client pick "now". Cached per slug; the
-   source itself only refreshes about hourly. */
+/* -------------------------------- EPG (epgx.net) -----------------------------
+   The channel's tvg-id is an epgx.net (formerly iptvx.one) channel id. The old
+   per-channel HTML pages now sit behind a Cloudflare challenge, so we read the
+   free XMLTV feed instead: ~24 MB gzipped, ~170 MB of XML for every channel
+   they carry. It is streamed and only the playlist's channels are kept, about
+   once an hour. Programme times carry an explicit offset ("+0300"), and each
+   start is turned into a naive Europe/Vilnius datetime, which is what the
+   TV/iPad shows; the client picks "now". */
 
-const EPG_BASE = 'https://epg.iptvx.one/id/';
-const EPG_TTL = 30 * 60 * 1000;
-const epgCache = new Map();
-const RU_MONTHS = {
-  'января': '01', 'февраля': '02', 'марта': '03', 'апреля': '04', 'мая': '05', 'июня': '06',
-  'июля': '07', 'августа': '08', 'сентября': '09', 'октября': '10', 'ноября': '11', 'декабря': '12',
-};
+const EPG_FEED = 'https://epgx.net/epg.xml.gz';
+const EPG_TTL = 60 * 60 * 1000;
+const EPG_RETRY = 5 * 60 * 1000;
+let epgFeed = { map: new Map(), exp: 0 };
+let epgLoading = null;
 
-// naive "YYYY-MM-DDTHH:MM" in the source's UTC+3 -> the same instant as a naive
-// Europe/Vilnius datetime (DST-aware: -1 h in winter, unchanged in summer)
-const EPG_SOURCE_UTC_OFFSET_H = 3;
 const vilniusFmt = new Intl.DateTimeFormat('sv-SE', {
   timeZone: 'Europe/Vilnius', year: 'numeric', month: '2-digit', day: '2-digit',
   hour: '2-digit', minute: '2-digit', hour12: false,
 });
-function epgToVilnius(naive) {
-  const m = naive.match(/^(\d{4})-(\d{2})-(\d{2})T(\d{2}):(\d{2})$/);
-  if (!m) return naive;
-  const utc = Date.UTC(+m[1], +m[2] - 1, +m[3], +m[4] - EPG_SOURCE_UTC_OFFSET_H, +m[5]);
+// XMLTV "20261223051500 +0300" -> naive Vilnius "2026-12-23T04:15"
+function xmltvToVilnius(ts, off) {
+  const m = ts.match(/^(\d{4})(\d{2})(\d{2})(\d{2})(\d{2})/);
+  if (!m) return null;
+  const o = (off || '+0000').match(/^([+-])(\d{2})(\d{2})$/) || ['', '+', '00', '00'];
+  const offMin = (o[1] === '-' ? -1 : 1) * (+o[2] * 60 + +o[3]);
+  const utc = Date.UTC(+m[1], +m[2] - 1, +m[3], +m[4], +m[5]) - offMin * 60000;
   return vilniusFmt.format(new Date(utc)).replace(' ', 'T');
 }
 
-function parseEpgHtml(html) {
-  const $ = cheerio.load(html);
-  const programs = [];
-  // Current layout (Nov 2026): one <div class="epg-day" data-d="YYYY-MM-DD">
-  // per day, each holding <li><span class="t">HH:MM</span><details>
-  // <summary>title</summary><p>desc</p></details></li>.
-  $('.epg-day[data-d]').each((_, day) => {
-    const date = $(day).attr('data-d');
-    if (!/^\d{4}-\d{2}-\d{2}$/.test(date)) return;
-    $(day).find('li').each((__, li) => {
-      const time = $(li).find('.t').first().text().trim();
-      const $det = $(li).find('details').first();
-      const title = ($det.find('summary').first().text() || $det.text()).trim();
-      if (!/^\d{1,2}:\d{2}$/.test(time) || !title) return;
-      const desc = $det.find('p').first().text().trim();
-      programs.push({ start: epgToVilnius(`${date}T${time.padStart(5, '0')}`), title, desc: desc.slice(0, 400) });
-    });
-  });
-  if (programs.length) return programs;
-  // older layout: <h3>date</h3> + section.panel .prog_id blocks
-  $('section.panel').each((_, sec) => {
-    const head = $(sec).prevAll('h3').first().text().trim();
-    const m = head.match(/(\d{1,2})\s+([а-яё]+)\s+(\d{4})/i);
-    if (!m) return;
-    const date = `${m[3]}-${RU_MONTHS[m[2].toLowerCase()] || '01'}-${String(m[1]).padStart(2, '0')}`;
-    $(sec).find('.prog_id').each((__, p) => {
-      const time = $(p).find('.prog_time').text().trim();
-      const title = $(p).find('.prog_title').text().trim();
-      if (!/^\d{1,2}:\d{2}$/.test(time) || !title) return;
-      const desc = $(p).nextAll('.prog_desc').first().text().trim();
-      programs.push({ start: epgToVilnius(`${date}T${time.padStart(5, '0')}`), title, desc: desc.slice(0, 400) });
-    });
-  });
-  return programs;
+function xmlText(s) {
+  return s.replace(/&(lt|gt|quot|apos|amp|#\d+|#x[0-9a-f]+);/gi, (_, e) => {
+    const k = e.toLowerCase();
+    if (k[0] === '#') return String.fromCodePoint(k[1] === 'x' ? parseInt(k.slice(2), 16) : parseInt(k.slice(1), 10));
+    return { lt: '<', gt: '>', quot: '"', apos: "'", amp: '&' }[k];
+  }).trim();
 }
 
-const epgPending = new Map();
+// one <programme ...>...</programme> line -> [channel, {start,title,desc}]
+function parseProgrammeLine(line, wanted) {
+  const ch = line.match(/\schannel="([^"]+)"/);
+  if (!ch || !wanted.has(ch[1])) return null;
+  const st = line.match(/\sstart="(\d{12,14})\s*([+-]\d{4})?"/);
+  const title = line.match(/<title[^>]*>([\s\S]*?)<\/title>/);
+  if (!st || !title) return null;
+  const start = xmltvToVilnius(st[1], st[2]);
+  if (!start) return null;
+  const desc = line.match(/<desc[^>]*>([\s\S]*?)<\/desc>/);
+  return [ch[1], { start, title: xmlText(title[1]), desc: desc ? xmlText(desc[1]).slice(0, 400) : '' }];
+}
+
+async function loadEpgFeed() {
+  const wanted = new Set(loadIptv().channels.map(c => c.epg).filter(Boolean));
+  const map = new Map();
+  if (wanted.size) {
+    const res = await fetch(EPG_FEED, { headers: { 'User-Agent': UA } });
+    if (!res.ok || !res.body) throw new Error(`EPG ${res.status}`);
+    const text = Readable.fromWeb(res.body).pipe(zlib.createGunzip());
+    text.setEncoding('utf8');
+    let buf = '';
+    const take = (line) => {
+      if (!line.startsWith('<programme')) return;
+      const r = parseProgrammeLine(line, wanted);
+      if (!r) return;
+      if (!map.has(r[0])) map.set(r[0], []);
+      map.get(r[0]).push(r[1]);
+    };
+    for await (const chunk of text) {
+      buf += chunk;
+      const lines = buf.split('\n');
+      buf = lines.pop();
+      for (const l of lines) take(l.trimStart());
+    }
+    take(buf.trimStart());
+    for (const list of map.values()) list.sort((a, b) => (a.start < b.start ? -1 : a.start > b.start ? 1 : 0));
+  }
+  epgFeed = { map, exp: Date.now() + EPG_TTL };
+}
+
+// refresh in the background once stale; callers wait only when nothing is loaded yet
+function refreshEpg() {
+  if (!epgLoading) {
+    epgLoading = loadEpgFeed()
+      .catch((e) => {
+        console.error('EPG feed:', e.message);
+        epgFeed.exp = Date.now() + EPG_RETRY; // keep the old guide, retry later
+      })
+      .finally(() => { epgLoading = null; });
+  }
+  return epgLoading;
+}
+
 async function getEpg(slug) {
   if (!/^[a-z0-9-]+$/.test(slug)) return null;
-  const hit = epgCache.get(slug);
-  if (hit && hit.exp > Date.now()) return hit.data;
-  // collapse concurrent fetches for the same slug (the /tv grid asks for many at once)
-  if (epgPending.has(slug)) return epgPending.get(slug);
-  const p = (async () => {
-    const res = await fetch(EPG_BASE + slug, { headers: { 'User-Agent': UA, 'Accept-Language': 'lt' } });
-    if (!res.ok) throw new Error(`EPG ${res.status}`);
-    const programs = parseEpgHtml(await res.text());
-    epgCache.set(slug, { data: programs, exp: Date.now() + EPG_TTL });
-    return programs;
-  })();
-  epgPending.set(slug, p);
-  try { return await p; } finally { epgPending.delete(slug); }
+  if (epgFeed.exp <= Date.now()) {
+    const p = refreshEpg();
+    if (!epgFeed.map.size) await p;
+  }
+  return epgFeed.map.get(slug) || [];
 }
 
 // current Europe/Vilnius wall-clock as "YYYY-MM-DDTHH:MM" — directly comparable
@@ -2556,7 +2571,7 @@ app.get('/tv/epg-now', async (req, res) => {
   res.json(out);
 });
 
-// EPG schedule for one channel (iptvx.one slug), as JSON for the player sidebar
+// EPG schedule for one channel (epgx.net id), as JSON for the player sidebar
 app.get('/tv/epg', async (req, res) => {
   const id = (req.query.id || '').toString();
   if (!/^[a-z0-9-]+$/.test(id)) return res.status(400).json({ error: 'bad id' });
@@ -2988,7 +3003,10 @@ app.use((req, res) => res.status(404).send(layout('Nerasta', `
 
 import('cheerio').then((m) => {
   cheerio = m;
-  app.listen(PORT, () => console.log(`movie-proxy veikia: http://localhost:${PORT}`));
+  app.listen(PORT, () => {
+    console.log(`movie-proxy veikia: http://localhost:${PORT}`);
+    refreshEpg(); // warm the program guide so the first /tv visit is quick
+  });
 }).catch((e) => {
   console.error('Nepavyko įkelti cheerio:', e);
   process.exit(1);

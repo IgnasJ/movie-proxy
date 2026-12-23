@@ -1,5 +1,5 @@
 /* Fetches the channel's program guide from /tv/epg and renders it in the player
-   sidebar. iptvx.one times are Vilnius-local and returned as naive datetimes;
+   sidebar. The server returns start times as naive Vilnius-local datetimes;
    the device (an iPad/TV in Lithuania) is in the same zone, so we compare them
    against the browser's local clock to find what's on now. */
 (function () {
