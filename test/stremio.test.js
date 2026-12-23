@@ -230,6 +230,36 @@ test('the catalog continues with the next source page after the films already sh
   assert.deepEqual(await page(5), []);
 });
 
+test('the page after the one being shown is read ahead, but not for the first one', async t => {
+  const { sources, shelf } = await start(t);
+  const card = n => ({ ...topFilm, slug: 'f' + n, title: 'Filmas ' + n, imdbId: 'tt100000' + n });
+  sources.top.cards = [1, 2, 3, 4].map(card);
+  const asked = [];
+  sources.top.list = async (query, page) => { asked.push(page); return page <= 4 ? [card(page)] : []; };
+  assert.equal((await shelf('movie/nauji-top')).length, 1);
+  assert.deepEqual(asked, [1]);
+  assert.deepEqual(await shelf('movie/nauji-top/skip=1'), [['tt1000002', 'Filmas 2']]);
+  await new Promise(resolve => setTimeout(resolve, 50));
+  assert.deepEqual(asked, [1, 2, 3]);
+  assert.deepEqual(await shelf('movie/nauji-top/skip=2'), [['tt1000003', 'Filmas 3']]);
+});
+
+test('a source that asks to slow down is asked again and not taken for a broken one', async t => {
+  const { sources, shelf } = await start(t);
+  const cards = Array.from({ length: 6 }, (_, n) => ({ ...topFilm, slug: 'f' + n, title: 'Filmas ' + n, imdbId: 'tt20000' + (10 + n) }));
+  sources.top.cards = cards;
+  const refused = new Set();
+  sources.top.detail = async slug => {
+    if (!refused.has(slug) && refused.size < 5) {
+      refused.add(slug);
+      throw Object.assign(Error('Šaltinis grąžino 429'), { status: 429 });
+    }
+    return { ...cards.find(c => c.slug === slug), lang: 'Lietuvių k.', kind: 'movie' };
+  };
+  assert.equal((await shelf('movie/nauji-top')).length, 6);
+  assert.equal(refused.size, 5);
+});
+
 test('a source never gets more than two requests at once and rests after repeated failures', async t => {
   const { sources, json } = await start(t);
   const cards = Array.from({ length: 12 }, (_, n) => ({ ...topFilm, slug: 'f' + n, imdbId: 'tt20000' + (10 + n) }));
@@ -267,6 +297,17 @@ test('film metadata survives a restart, playback links are not written to disk',
   const second = await start(t, { cacheFile });
   second.sources.top.detail = second.sources.eight.detail = async () => { throw Error('must come from the cache'); };
   assert.equal((await second.json('catalog/movie/filmai-lt.json')).metas.length, 1);
+});
+
+test('films stored by version 1.0 keep their place on the shelf', async t => {
+  const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'stremio-'));
+  t.after(() => fs.rmSync(dir, { recursive: true, force: true }));
+  const cacheFile = path.join(dir, 'cache.json');
+  // it did not store the type, and Stremio leaves out titles that have none
+  const value = { source: 'eight', slug: film.slug, title: film.title, original: film.original, year: film.year, poster: '', description: '' };
+  fs.writeFileSync(cacheFile, JSON.stringify({ version: 1, entries: [['movie:eight:' + film.slug, { value, expires: Date.now() + 3600_000 }]] }));
+  const { json } = await start(t, { cacheFile });
+  assert.deepEqual((await json('catalog/movie/nauji-eight.json')).metas.map(m => [m.id, m.type]), [[id, 'movie']]);
 });
 
 /* ---------------------------------- series --------------------------------- */

@@ -130,24 +130,50 @@ async function within(promise, ms, fallback) {
   }
 }
 
+const sleep = ms => new Promise(resolve => setTimeout(resolve, ms));
+
 // The source sites block an IP address that opens too many connections, and
 // that would take the whole website down with the add-on. So each source gets
 // a narrow queue (playback lookups go ahead of catalog filling), and after
 // `patience` failures in a row it is left alone for a minute, then for longer
 // if it still fails. A request that hangs gives its slot back after 10 s.
-function createQueue(limit, patience = Infinity) {
+//
+// TOPfilmai also answers 429 to more than about 30 requests at once and 5 a
+// second after that. Catalogs therefore start `burst` requests freely and then
+// `pace` a second, which leaves room for playback and the website. A 429 is not
+// a failure: the request waits a little and is sent again.
+function createQueue(limit, { patience = Infinity, burst = Infinity, pace = 1 } = {}) {
   const waiting = [];
   let active = 0, failures = 0, pausedUntil = 0;
+  let free = burst, counted = Date.now(), wake = null;
+  async function send(run, retries) {
+    try {
+      return await run();
+    } catch (e) {
+      if (e.status !== 429 || !retries) throw e;
+      free = 0;
+      await sleep(1000);
+      return send(run, retries - 1);
+    }
+  }
   function next() {
     if (active >= limit || !waiting.length) return;
+    const now = Date.now();
+    free = Math.min(burst, free + (now - counted) / 1000 * pace);
+    counted = now;
+    if (now >= pausedUntil && !waiting[0].urgent && free < 1) {
+      wake ||= setTimeout(() => { wake = null; next(); }, Math.ceil((1 - free) / pace * 1000));
+      return;
+    }
     const { run, resolve, reject } = waiting.shift();
-    if (Date.now() < pausedUntil) {
+    if (now < pausedUntil) {
       reject(new Error('Šaltinis laikinai nepasiekiamas'));
       return next();
     }
     active++;
+    free = Math.max(0, free - 1);
     let timer;
-    Promise.race([Promise.resolve().then(run), new Promise((_, fail) => {
+    Promise.race([send(run, 4), new Promise((_, fail) => {
       timer = setTimeout(() => fail(new Error('Šaltinis neatsako')), 10_000);
     })]).then(value => {
       failures = 0;
@@ -158,16 +184,17 @@ function createQueue(limit, patience = Infinity) {
       }
       reject(error);
     }).finally(() => { clearTimeout(timer); active--; next(); });
+    next();
   }
   return (run, urgent) => new Promise((resolve, reject) => {
-    waiting[urgent ? 'unshift' : 'push']({ run, resolve, reject });
+    waiting[urgent ? 'unshift' : 'push']({ run, urgent, resolve, reject });
     next();
   });
 }
 
 // Film metadata on disk, so a restart doesn't re-read every page from the
 // sources. Playback links expire and are never stored here.
-function createStore(file, limit = 3000) {
+function createStore(file, limit = 9000) {
   let entries = new Map();
   let timer = null;
   try {
@@ -212,7 +239,7 @@ async function cinemeta(resource) {
 
 function createIndex({ sources, metadata, tmdb, store }) {
   const names = Object.keys(sources);
-  const queues = Object.fromEntries(names.map(name => [name, createQueue(2, 4)]));
+  const queues = Object.fromEntries(names.map(name => [name, createQueue(2, { patience: 4, burst: 20, pace: 4 })]));
   const metaQueue = createQueue(6);
   const askMeta = (resource, urgent) => metaQueue(() => metadata(resource), urgent);
   const media = new Map();
@@ -236,7 +263,9 @@ function createIndex({ sources, metadata, tmdb, store }) {
   async function details(source, slug, card = {}, urgent = false, type = 'movie') {
     const key = `${type}:${source}:${slug}`;
     const hit = store.get(key);
-    if (hit !== undefined) return hit;
+    // version 1.0 stored films without their type, and Stremio silently leaves
+    // out anything that has none
+    if (hit !== undefined) return hit && { ...hit, type };
     return once(key, async () => {
       const d = await queues[source](() => sources[source].detail(slug, type), urgent);
       if (!d?.title) throw new Error('Nepavyko perskaityti filmo puslapio');
@@ -248,7 +277,8 @@ function createIndex({ sources, metadata, tmdb, store }) {
         directors: d.directors, player: d.player, assumed: d.assumed,
       } : null;
       if (page && type === 'series') Object.assign(page, splitSeason(d.title), { original: showName(page.original) });
-      store.set(key, page, (page ? 72 : 24) * HOUR);
+      // 3 to 6 days, so that a shelf read in one go doesn't expire in one go
+      store.set(key, page, (page ? 72 * (1 + Math.random()) : 24) * HOUR);
       return page;
     });
   }
@@ -340,14 +370,21 @@ function createIndex({ sources, metadata, tmdb, store }) {
     for (let i = 0; i < Math.max(...lists.map(l => l.length)); i++) {
       for (const l of lists) if (l[i]) cards.push(l[i]);
     }
+    let failed = false;
     const found = await Promise.all(cards.map(card => within((async () => {
       const page = await details(card.source, card.slug, card, false, card.type);
       if (!page) return null;
       const id = await imdbIdOf(page, cards);
       if (id) remember(page, id);
       return { id, page };
-    })(), deadline - Date.now(), LATE)));
-    const ready = found.filter(f => f && f !== LATE);
+    })().catch(() => { failed = true; return null; }), deadline - Date.now(), LATE)));
+    // Stremio asks for more by the number of titles it has. What comes after a
+    // title that is still being read waits with it, or the count would skip it.
+    const late = new Set();
+    const ready = found.filter((f, i) => {
+      if (f === LATE) late.add(cards[i].source);
+      return f && !late.has(cards[i].source);
+    });
     // a season page without an original name belongs with its named neighbours
     for (const entry of ready) {
       const { page } = entry;
@@ -372,7 +409,7 @@ function createIndex({ sources, metadata, tmdb, store }) {
         poster: page.poster, posterShape: 'poster', description: page.description,
       } });
     }
-    return { metas: [...byId.values()].map(entry => entry.meta), complete: !found.includes(LATE) };
+    return { metas: [...byId.values()].map(entry => entry.meta), late: late.size > 0, failed };
   }
 
   const pages = new Map();
@@ -381,9 +418,14 @@ function createIndex({ sources, metadata, tmdb, store }) {
     const hit = pages.get(key);
     if (hit && hit.expires > Date.now()) return hit.value;
     const lists = await Promise.all(from.map(name => within(list(name, '', page, false, type), 5000, LATE)));
-    const { metas, complete } = await collect(lists.map(l => (l === LATE ? [] : l)), deadline, true);
-    const value = { metas, more: lists.some(l => l === LATE || l.length) };
-    if (complete && !lists.includes(LATE)) pages.set(key, { value, expires: Date.now() + 10 * MINUTE });
+    const { metas, late, failed } = await collect(lists.map(l => (l === LATE ? [] : l)), deadline, true);
+    const value = { metas, late, more: lists.some(l => l !== LATE && l.length) };
+    if (!late && !failed && !lists.includes(LATE)) {
+      const now = Date.now();
+      for (const [k, { expires }] of pages) if (expires <= now) pages.delete(k);
+      // new uploads show up on the first page
+      pages.set(key, { value, expires: now + (page === 1 ? 10 : 60) * MINUTE });
+    }
     return value;
   }
 
@@ -391,10 +433,12 @@ function createIndex({ sources, metadata, tmdb, store }) {
   async function catalog(type, from, skip) {
     const deadline = Date.now() + 8000;
     const byId = new Map();
-    for (let page = 1; page <= 50 && byId.size <= skip && Date.now() < deadline; page++) {
-      const { metas, more } = await browse(type, from, page, deadline);
+    for (let page = 1; byId.size <= skip && Date.now() < deadline; page++) {
+      const { metas, late, more } = await browse(type, from, page, deadline);
       for (const meta of metas) if (!byId.has(meta.id)) byId.set(meta.id, meta);
-      if (!more) break;
+      if (late || !more) break;
+      // someone paging through the shelf will want the next page in a moment
+      if (skip && byId.size > skip) browse(type, from, page + 1, Date.now() + 20_000).catch(() => {});
     }
     return [...byId.values()].slice(skip);
   }

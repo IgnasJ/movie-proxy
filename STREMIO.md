@@ -36,14 +36,15 @@ Mokamą „Stremio“ planą turinčios paskyros eilę gali keisti ir be perdieg
 
 - Rodomi filmai ir serialai, kurių kalba šaltinyje nurodyta kaip lietuvių. Garso takelis atskirai netikrinamas. Jei „8filmai“ serialo kalbos nenurodo, prie serijos rašoma „Kalba šaltinyje nenurodyta“.
 - „8filmai“ ir „TOPfilmai“ turi atskiras filmų ir serialų lentynas, kurių eilė tokia pati kaip šaltinyje: naujausi įkėlimai viršuje. Prie serialo rašomas naujausias įkeltas sezonas.
+- Visą šaltinio katalogą gali vartyti iki galo. Prie lentynos paspausk **See All** (**Žiūrėti visus**) arba skiltyje **Discover** (**Atrasti**) pasirink filmus ar serialus ir katalogą „8filmai“ arba „TOPfilmai“. Slenkant žemyn, kiti puslapiai įkeliami automatiškai.
 - Bendroje lentynoje „Filmai lietuviškai“ ir paieškoje tas pats filmas iš abiejų šaltinių rodomas vieną kartą, o jį atvėrus matomi abu šaltiniai.
 - Pavadinimai, kurių nepavyksta patikimai susieti su IMDb, rodomi su šaltinio aprašymu ir serijų sąrašu. Prie jų „Torrentio“ šaltinių nebūna.
 - Kiekvienas serialo sezonas šaltiniuose yra atskiras puslapis. Jis atpažįstamas pagal TMDB numerį plakato faile, o kitaip pagal pavadinimą ir metus. Su `TMDB_API_KEY` atpažįstama daugiau ne angliškų serialų.
 - Kai kurių serialų serijos lietuviškai sukarpytos arba sunumeruotos kitaip nei IMDb. Tada prie serijos siūlomos ją apytiksliai atitinkančios šaltinio serijos su šaltinio numeriais, pavyzdžiui, „1 sezonas, 35 serija“.
 - „TOPfilmai“ filmai atpažįstami pagal IMDb arba TMDB numerį plakato faile, o senesni pagal metus ir režisierių. „8filmai“ filmai atpažįstami pagal originalų pavadinimą ir metus per „Cinemeta“.
-- Aprašai laikomi iki trijų dienų. Vaizdo nuorodos greitai nustoja galioti, todėl kuriamos paspaudus filmą. Dėl to veikia ir „Stremio“ tęsimas po kelių dienų.
+- Aprašai laikomi iki šešių dienų. Vaizdo nuorodos greitai nustoja galioti, todėl kuriamos paspaudus filmą. Dėl to veikia ir „Stremio“ tęsimas po kelių dienų.
 - Vaizdas eina per tavo serverį ir naudoja jo duomenų srautą.
-- Vienam šaltiniui siunčiamos ne daugiau kaip dvi užklausos vienu metu, nes dažnai kreipiantis šaltinis užblokuoja serverio adresą. Todėl pirmą kartą atverta lentyna gali užsipildyti ne visa.
+- Vienam šaltiniui siunčiamos ne daugiau kaip dvi užklausos vienu metu, o lentynoms ir ne daugiau kaip keturios per sekundę, nes dažnai kreipiantis šaltinis jas atmeta arba užblokuoja serverio adresą. Todėl pirmą kartą atverta lentyna gali užsipildyti ne visa, o greitai verčiant dar nematytus puslapius kiekvieno tenka palaukti apie 5 sekundes.
 - Jei filmo ar serijos nepavyksta paleisti tiesiogiai, siūloma „Atidaryti naršyklėje“. Kai kurie televizoriai tokių nuorodų neatidaro.
 
 ## Patikra

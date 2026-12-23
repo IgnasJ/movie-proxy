@@ -167,7 +167,7 @@ async function srcFetch(path, opts = {}) {
     body: opts.body,
     redirect: 'follow',
   });
-  if (!res.ok) throw new Error(`Šaltinis grąžino ${res.status} (${url})`);
+  if (!res.ok) throw Object.assign(new Error(`Šaltinis grąžino ${res.status} (${url})`), { status: res.status });
   return res.text();
 }
 
@@ -1224,7 +1224,7 @@ async function tfGet(slug, ttlMs = 5 * 60 * 1000, fresh = false) {
     headers: { 'User-Agent': UA, 'Referer': TOPFILMAI + '/', 'Accept-Language': 'lt,en;q=0.8' },
     redirect: 'follow',
   });
-  if (!res.ok) throw new Error(`Šaltinis grąžino ${res.status} (${url})`);
+  if (!res.ok) throw Object.assign(new Error(`Šaltinis grąžino ${res.status} (${url})`), { status: res.status });
   const html = await res.text();
   cache.set(key, { html, exp: Date.now() + ttlMs });
   return html;
@@ -2119,6 +2119,7 @@ app.get('/stremio-setup', (req, res) => {
       <h2>Kaip naudotis</h2>
       <ul>
         <li>Pradžios lange ir skiltyje <b>Discover</b> atsiras bendra lentyna „Filmai lietuviškai“ ir atskiros „8filmai“ bei „TOPfilmai“ filmų ir serialų lentynos. Jose naujausi įkėlimai yra viršuje.</li>
+        <li>Visą šaltinio katalogą gali vartyti prie lentynos paspaudęs <b>See All</b> (<b>Žiūrėti visus</b>) arba skiltyje <b>Discover</b> (<b>Atrasti</b>) pasirinkęs filmus ar serialus ir katalogą „8filmai“ arba „TOPfilmai“.</li>
         <li>Atvėrus bet kurį filmą ar serialo seriją, šaltinių sąraše „🇱🇹 8filmai“ ir „🇱🇹 TOPfilmai“ rodomi šalia „Torrentio“, jei šaltinis ją turi lietuviškai.</li>
         <li>Paieška ieško abiejuose šaltiniuose, tinka ir lietuviški pavadinimai.</li>
       </ul>
