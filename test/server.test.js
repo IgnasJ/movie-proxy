@@ -96,6 +96,28 @@ test('setup page shows the install link, copy button and stremio:// button', asy
   assert.match(html, /Kopijuoti nuorodą/);
 });
 
+test('the setup page switches sources and shelves', async () => {
+  const manifest = async () => (await (await get(`/stremio/${token}/manifest.json`)).json()).catalogs.map(c => c.type + ':' + c.id);
+  const all = await manifest();
+  const post = (body, send = authed) => send('/stremio-setup', { method: 'POST', body: new URLSearchParams(body) });
+  const ticked = async () => [...(await (await authed('/stremio-setup')).text()).matchAll(/value="([^"]+)" checked/g)].map(m => m[1]);
+  assert.deepEqual(await ticked(), ['eight', 'top', ...all]);
+
+  assert.match((await post([['source', 'top']], get)).headers.get('location'), /^\/login/);
+  assert.deepEqual(await manifest(), all, 'a visitor without a login changes nothing');
+
+  const saved = await post([['source', 'eight'], ['shelf', 'movie:nauji-eight'], ['shelf', 'series:nauji-eight'], ['shelf', 'x']]);
+  assert.equal(saved.status, 303);
+  assert.match(await (await authed(saved.headers.get('location').split('#')[0])).text(), /Išsaugota/);
+  assert.deepEqual(await ticked(), ['eight', 'movie:nauji-eight', 'series:nauji-eight']);
+  assert.deepEqual(await manifest(), ['movie:filmai-lt', 'movie:filmai-lt-visi', 'series:serialai-lt', 'series:serialai-lt-visi', 'movie:nauji-eight', 'series:nauji-eight']);
+
+  await post([['source', 'eight'], ['source', 'top'], ...all.map(key => ['shelf', key])]);
+  assert.deepEqual(await manifest(), all);
+  const configure = await get(`/stremio/${token}/configure`);
+  assert.equal(configure.headers.get('location'), 'https://filmai.example.org/stremio-setup#rodyti');
+});
+
 test('the add-on answers without a login, but only with its token', async () => {
   const res = await get(`/stremio/${token}/manifest.json`);
   assert.equal((await res.json()).name, 'Filmai lietuviškai');

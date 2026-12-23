@@ -1570,6 +1570,7 @@ async function stremioFile(url, referer, headers = {}, min = MIN_FILM_BYTES) {
 
 const stremioAccess = stremioSetup.loadToken(__dirname);
 const stremioOrigin = stremioSetup.publicOrigin(__dirname);
+const stremioSettings = stremioSetup.settingsFile(stremioAccess.dir && path.join(stremioAccess.dir, 'stremio-settings.json'));
 
 const EIGHT_TYPES = { movie: 'filmas', series: 'serialai' };
 const TF_TYPES = { movie: 'tff', series: 'tfs' };
@@ -1589,9 +1590,11 @@ async function tfEpisodes(slug) {
   return pl.list.map(e => ({ label: e.title || e.comment, player: { file: e.file } }));
 }
 
-stremioRouter.use(require('./stremio')({
+const STREMIO_SOURCES = { eight: '8filmai', top: 'TOPfilmai' };
+const stremioAddon = require('./stremio')({
   token: stremioAccess.token,
   originOf: stremioOrigin,
+  settings: stremioSettings.get,
   cacheFile: stremioAccess.dir && path.join(stremioAccess.dir, 'stremio-cache.json'),
   tmdb: TMDB_KEY ? {
     imdbId: async (type, id) =>
@@ -1609,7 +1612,7 @@ stremioRouter.use(require('./stremio')({
   } : null,
   sources: {
     eight: {
-      name: '8filmai',
+      name: STREMIO_SOURCES.eight,
       originals: true,   // cards and pages carry the original title
       list: (query, page, type) => stremioCards(EIGHT, EIGHT_TYPES, query, page, type),
       async detail(slug, type) {
@@ -1634,7 +1637,7 @@ stremioRouter.use(require('./stremio')({
       web: (item, origin) => `${origin}/t/${EIGHT_TYPES[item.type]}/${enc(item.slug)}`,
     },
     top: {
-      name: 'TOPfilmai',
+      name: STREMIO_SOURCES.top,
       credits: true,     // pages name the director
       // its search ignores words this short, and "9-1-1" is three of them
       list: async (query, page, type) => (await stremioCards(TF, TF_TYPES, query.replace(/(?<=\d)-(?=\d)/g, ''), page, type))
@@ -1661,7 +1664,8 @@ stremioRouter.use(require('./stremio')({
       web: item => TOPFILMAI + '/' + enc(item.slug),
     },
   },
-}));
+});
+stremioRouter.use(stremioAddon);
 
 function activeSourceId(req) {
   const m = (req.headers.cookie || '').match(/(?:^|;\s*)mpsrc=([a-z0-9]+)/i);
@@ -2083,6 +2087,43 @@ app.get('/sources', (req, res) => {
     <p class="sources-more"><a class="btn alt" href="/stremio-setup">🧩 Stremio</a></p>`, { hideNav: true }));
 });
 
+// Which sources the add-on uses and which shelves Stremio's home screen shows
+function stremioSettingsForm(state) {
+  const { off, hidden } = stremioSettings.get();
+  const box = (name, value, label, on) =>
+    `<label class="setup-box"><input type="checkbox" name="${name}" value="${esc(value)}"${on ? ' checked' : ''}> <span>${label}</span></label>`;
+  const shelfName = s => (s.source ? `${esc(s.name)}: ${s.type === 'movie' ? 'filmai' : 'serialai'}` : `${esc(s.name)} <small>(visi šaltiniai kartu)</small>`);
+  const note = {
+    ok: '<p class="setup-ok">✓ Išsaugota. „Stremio“ skiltyje <b>Addons</b> (<b>Priedai</b>) atverk „Filmai lietuviškai“ ir paspausk <b>Upgrade</b> (<b>Atnaujinti</b>), tada „Stremio“ paleisk iš naujo.</p>',
+    klaida: '<p class="setup-note">⚠ Nepavyko išsaugoti. Bandyk dar kartą.</p>',
+  }[state] || '';
+  return `
+      <h2 id="rodyti">Ką rodyti</h2>
+      ${note}
+      <form method="post" action="/stremio-setup">
+        <p><b>Šaltiniai.</b> Jei šaltinis nebeveikia, išjunk jį: priedas jo nebelauks nei lentynose, nei paieškoje, nei prie filmų.</p>
+        ${Object.entries(STREMIO_SOURCES).map(([id, name]) => box('source', id, name, !off.includes(id))).join('')}
+        <p><b>Lentynos pradžios lange.</b> Nepažymėtos lentynos lieka skiltyje <b>Discover</b> (<b>Atrasti</b>).</p>
+        ${stremioAddon.shelves.map(s => box('shelf', s.key, shelfName(s), !hidden.includes(s.key))).join('')}
+        <p><button type="submit" class="btn">Išsaugoti</button></p>
+      </form>`;
+}
+
+app.post('/stremio-setup', (req, res) => {
+  const checked = name => [].concat(req.body?.[name] || []);
+  let state = 'ok';
+  try {
+    stremioSettings.save({
+      off: Object.keys(STREMIO_SOURCES).filter(id => !checked('source').includes(id)),
+      hidden: stremioAddon.shelves.map(s => s.key).filter(key => !checked('shelf').includes(key)),
+    });
+  } catch (e) {
+    console.error('stremio: nustatymai neišsaugoti:', e.message);
+    state = 'klaida';
+  }
+  res.redirect(303, `/stremio-setup?rodyti=${state}#rodyti`);
+});
+
 // How to add our films to the Stremio app. The link holds the add-on's private
 // token, so the page is behind the login and must not be cached.
 app.get('/stremio-setup', (req, res) => {
@@ -2107,7 +2148,8 @@ app.get('/stremio-setup', (req, res) => {
         <button type="button" class="btn alt" id="st-copy">Kopijuoti nuorodą</button>
       </div>
       <input id="st-url" class="setup-url" type="text" readonly value="${esc(manifest)}" aria-label="Priedo nuoroda">
-      <p class="setup-note">Nuoroda privati: ją turintis žmogus gali žiūrėti be slaptažodžio. Niekam jos nesiųsk.</p>` : ''}
+      <p class="setup-note">Nuoroda privati: ją turintis žmogus gali žiūrėti be slaptažodžio. Niekam jos nesiųsk.</p>
+      ${stremioSettingsForm(req.query.rodyti)}` : ''}
       <h2>Kompiuteryje</h2>
       <ol>
         <li>Įdiek „Stremio“ ir prisijunk prie savo „Stremio“ paskyros.</li>
@@ -2141,6 +2183,12 @@ app.get('/stremio-setup', (req, res) => {
       <p><a class="btn alt" href="/sources">‹ Grįžti</a></p>
     </div>
     <script>
+      // the OK key of a TV remote is Enter, which would send the form instead
+      document.querySelectorAll('.setup-box input').forEach(function (box) {
+        box.addEventListener('keydown', function (e) {
+          if (e.key === 'Enter') { e.preventDefault(); box.checked = !box.checked; }
+        });
+      });
       document.getElementById('st-copy')?.addEventListener('click', async function () {
         var url = document.getElementById('st-url'), ok = false;
         try { await navigator.clipboard.writeText(url.value); ok = true; }

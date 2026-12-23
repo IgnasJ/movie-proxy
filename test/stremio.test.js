@@ -450,6 +450,33 @@ test('each source has its own shelves in its own order, with nothing left out', 
   assert.deepEqual((await json('catalog/movie/nauji-eight/skip=2.json')).metas, []);
 });
 
+test('a hidden shelf leaves the home screen but stays in Discover, and search keeps working', async t => {
+  const hidden = ['movie:filmai-lt', 'movie:nauji-top'];
+  const { json, shelf } = await start(t, { settings: () => ({ off: [], hidden }) });
+  const { catalogs } = await json('manifest.json');
+  const choice = { name: 'genre', isRequired: true, options: ['Visi'] };
+  assert.deepEqual(catalogs.filter(c => c.type === 'movie').map(c => [c.id, c.extra]), [
+    ['filmai-lt', [{ name: 'search', isRequired: true }]], ['filmai-lt-visi', [choice, { name: 'skip' }]],
+    ['nauji-eight', [{ name: 'skip' }]], ['nauji-top', [choice, { name: 'skip' }]],
+  ]);
+  for (const route of ['movie/filmai-lt', 'movie/nauji-top']) assert.deepEqual(await shelf(route), []);
+  for (const route of ['movie/filmai-lt-visi/genre=Visi', 'movie/nauji-top/genre=Visi', 'movie/nauji-eight', 'movie/filmai-lt/search=matrica']) {
+    assert.deepEqual(await shelf(route), [[id, 'Matrica']], route);
+  }
+  hidden.length = 0;   // shown again: an add-on that wasn't upgraded still asks the other way
+  assert.deepEqual(await shelf('movie/filmai-lt-visi/genre=Visi'), [[id, 'Matrica']]);
+});
+
+test('a source that is switched off is not asked for anything', async t => {
+  const { sources, json, names, shelf } = await start(t, { settings: () => ({ off: ['eight'], hidden: [] }) });
+  sources.eight.list = sources.eight.detail = sources.eight.media = async () => assert.fail('asked');
+  assert.deepEqual((await json('manifest.json')).catalogs.map(c => c.id), ['filmai-lt', 'serialai-lt', 'nauji-top', 'nauji-top']);
+  assert.deepEqual(await shelf('movie/filmai-lt'), [[id, 'Matrica']]);
+  assert.deepEqual(await shelf('movie/filmai-lt/search=matrica'), [[id, 'Matrica']]);
+  assert.deepEqual(await shelf('movie/nauji-eight'), []);
+  assert.deepEqual(await names(), ['🇱🇹 TOPfilmai']);
+});
+
 test('a show with another name on Cinemeta is recognised by the TMDB number', async t => {
   for (const [tmdbId, expected] of [['203857', showId], ['5', 'filmailt:top:diplomate-2-sezonas']]) {
     const found = show({ 1: [8, 2023], 2: [6, 2024] }, { name: 'My Siblings' });

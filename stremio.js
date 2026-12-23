@@ -24,18 +24,35 @@ function parseOwn(id) {
 }
 
 // One shelf per source and type, in the order the source publishes, and the
-// catalogs that cover both sources. Searching goes only through the latter, or
-// every result would come up twice.
-const catalogsOf = sources => [
-  { type: 'movie', id: 'filmai-lt', name: 'Filmai lietuviškai', extra: [{ name: 'search' }, { name: 'skip' }] },
-  { type: 'series', id: 'serialai-lt', name: 'Serialai lietuviškai', extra: [{ name: 'search' }, { name: 'skip' }] },
+// shared ones that cover every source.
+const shelvesOf = sources => [
+  { type: 'movie', id: 'filmai-lt', name: 'Filmai lietuviškai' },
+  { type: 'series', id: 'serialai-lt', name: 'Serialai lietuviškai' },
   ...Object.keys(KIND).flatMap(type => Object.entries(sources).map(([source, { name }]) =>
-    ({ type, id: 'nauji-' + source, name, extra: [{ name: 'skip' }] }))),
-];
+    ({ type, id: 'nauji-' + source, name, source }))),
+].map(shelf => ({ ...shelf, key: shelf.type + ':' + shelf.id }));
 
-const manifest = (origin, sources) => ({
+// Stremio's home screen leaves out a catalog with a required choice, while
+// Discover makes the first choice by itself. So a hidden shelf stays there.
+const CHOICE = { name: 'genre', isRequired: true, options: ['Visi'] };
+const APART = '-visi';
+
+// `off` lists the sources that aren't used at all, `hidden` the keys of shelves
+// that are kept off the home screen. Searching goes only through the shared
+// shelves, or every result would come up twice; a hidden one needs a catalog
+// apart for it, because the required choice would rule searching out.
+const catalogsOf = (sources, { off, hidden }) => shelvesOf(sources)
+  .filter(shelf => !off.includes(shelf.source))
+  .flatMap(({ type, id, name, source, key }) => {
+    const [search, skip] = [{ name: 'search' }, { name: 'skip' }];
+    if (!hidden.includes(key)) return [{ type, id, name, extra: source ? [skip] : [search, skip] }];
+    if (source) return [{ type, id, name, extra: [CHOICE, skip] }];
+    return [{ type, id, name, extra: [{ ...search, isRequired: true }] }, { type, id: id + APART, name, extra: [CHOICE, skip] }];
+  });
+
+const manifest = (origin, sources, settings) => ({
   id: 'lt.movieproxy.filmai',
-  version: '1.2.0',
+  version: '1.3.0',
   name: 'Filmai lietuviškai',
   description: 'Lietuviškai įgarsinti filmai ir serialai iš „8filmai“ ir „TOPfilmai“.',
   logo: origin + '/apple-touch-icon.png',
@@ -45,7 +62,8 @@ const manifest = (origin, sources) => ({
     { name: 'meta', types: Object.keys(KIND), idPrefixes: [OWN] },
     { name: 'stream', types: Object.keys(KIND), idPrefixes: ['tt', OWN] },
   ],
-  catalogs: catalogsOf(sources),
+  catalogs: catalogsOf(sources, settings),
+  behaviorHints: { configurable: true },
 });
 
 /* --------------------------------- matching -------------------------------- */
@@ -237,9 +255,8 @@ async function cinemeta(resource) {
 
 /* ----------------------------------- index --------------------------------- */
 
-function createIndex({ sources, metadata, tmdb, store }) {
-  const names = Object.keys(sources);
-  const queues = Object.fromEntries(names.map(name => [name, createQueue(2, { patience: 4, burst: 20, pace: 4 })]));
+function createIndex({ sources, metadata, tmdb, store, active }) {
+  const queues = Object.fromEntries(Object.keys(sources).map(name => [name, createQueue(2, { patience: 4, burst: 20, pace: 4 })]));
   const metaQueue = createQueue(6);
   const askMeta = (resource, urgent) => metaQueue(() => metadata(resource), urgent);
   const media = new Map();
@@ -412,12 +429,22 @@ function createIndex({ sources, metadata, tmdb, store }) {
     return { metas: [...byId.values()].map(entry => entry.meta), late: late.size > 0, failed };
   }
 
+  // Sources that didn't answer lately, so that a shared shelf doesn't wait for
+  // them again on every page: name -> until when
+  const silent = new Map();
+  async function firstCards(source, page, type, shared) {
+    if (shared && silent.get(source) > Date.now()) return LATE;
+    const cards = await within(list(source, '', page, false, type), 5000, LATE);
+    if (cards === LATE) silent.set(source, Date.now() + MINUTE);
+    return cards;
+  }
+
   const pages = new Map();
   async function browse(type, from, page, deadline) {
     const key = `${type}:${from}:${page}`;
     const hit = pages.get(key);
     if (hit && hit.expires > Date.now()) return hit.value;
-    const lists = await Promise.all(from.map(name => within(list(name, '', page, false, type), 5000, LATE)));
+    const lists = await Promise.all(from.map(name => firstCards(name, page, type, from.length > 1)));
     const { metas, late, failed } = await collect(lists.map(l => (l === LATE ? [] : l)), deadline, true);
     const value = { metas, late, more: lists.some(l => l !== LATE && l.length) };
     if (!late && !failed && !lists.includes(LATE)) {
@@ -446,7 +473,7 @@ function createIndex({ sources, metadata, tmdb, store }) {
   async function search(type, query) {
     const deadline = Date.now() + 8000;
     const term = fold(type === 'series' ? splitSeason(query).title : query);
-    const lists = await Promise.all(names.map(name => within(list(name, query, 1, true, type), 5000, [])));
+    const lists = await Promise.all(active().map(name => within(list(name, query, 1, true, type), 5000, [])));
     const relevant = lists.map(l => l.filter(c =>
       [c.title, c.original].some(title => fold(title).includes(term))).slice(0, 15));
     return (await collect(relevant, deadline)).metas;
@@ -531,6 +558,7 @@ function createIndex({ sources, metadata, tmdb, store }) {
   // Asks every source on its own, then once more with the help of the other
   // source's answer. One promise per source, so they can be awaited independently.
   function ask(direct, viaTwin, ms) {
+    const names = active();
     // LATE: the source is slow or down, so don't spend time on a second search
     const found = names.map(name => within(direct(name).catch(e => {
       console.error(`stremio: ${sources[name].name}: ${e.message}`);
@@ -672,9 +700,15 @@ function sizeLabel(bytes) {
 // originOf: (req) => public origin used in absolute links
 // tmdb:     optional { imdbId(type, id), titles(id), search(name) }; without it fewer
 //           shows with a foreign original name are recognised
-module.exports = function stremio({ token, originOf, sources, metadata = cinemeta, tmdb = null, cacheFile = '' }) {
+// settings: () => { off, hidden }, see catalogsOf
+module.exports = function stremio({
+  token, originOf, sources, metadata = cinemeta, tmdb = null, cacheFile = '',
+  settings = () => ({ off: [], hidden: [] }),
+}) {
   const router = express.Router();
-  const index = createIndex({ sources, metadata, tmdb, store: createStore(cacheFile) });
+  router.shelves = shelvesOf(sources);
+  const active = () => Object.keys(sources).filter(name => !settings().off.includes(name));
+  const index = createIndex({ sources, metadata, tmdb, store: createStore(cacheFile), active });
   const handle = run => (req, res) => run(req, res).catch(e => {
     console.error('stremio:', e.message);
     if (!res.headersSent) res.sendStatus(502);
@@ -691,11 +725,14 @@ module.exports = function stremio({ token, originOf, sources, metadata = cinemet
     next();
   });
 
-  router.get('/:token/manifest.json', (req, res) => res.json(manifest(originOf(req), sources)));
+  router.get('/:token/manifest.json', (req, res) => res.json(manifest(originOf(req), sources, settings())));
+
+  // "Configure" on the add-on's page in Stremio
+  router.get('/:token/configure', (req, res) => res.redirect(302, originOf(req) + '/stremio-setup#rodyti'));
 
   router.get('/:token/catalog/:type/:id/:extra?.json', handle(async (req, res) => {
     const { type, id } = req.params;
-    const shelf = catalogsOf(sources).find(c => c.type === type && c.id === id);
+    const shelf = router.shelves.find(s => s.type === type && (s.id === id || (!s.source && s.id + APART === id)));
     if (!shelf) return res.sendStatus(404);
     // Express has already decoded :extra. Parse the raw segment exactly once,
     // so encoded ampersands and plus signs stay part of the title.
@@ -703,8 +740,10 @@ module.exports = function stremio({ token, originOf, sources, metadata = cinemet
     const query = (extra.get('search') || '').trim();
     const skip = Math.max(0, parseInt(extra.get('skip'), 10) || 0);
     if (!extra.has('search')) {
-      const from = Object.keys(sources).filter(name => id === 'nauji-' + name);
-      return res.json({ metas: await index.catalog(type, from.length ? from : Object.keys(sources), skip) });
+      const from = active().filter(name => !shelf.source || name === shelf.source);
+      // the home screen still asks for a hidden shelf until the add-on is upgraded
+      const hidden = settings().hidden.includes(shelf.key) && !extra.has('genre');
+      return res.json({ metas: hidden || !from.length ? [] : await index.catalog(type, from, skip) });
     }
     if (skip || !fold(query) || query.length > 100) return res.json({ metas: [] });
     res.json({ metas: await index.search(type, query) });

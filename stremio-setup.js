@@ -102,4 +102,27 @@ function publicOrigin(appDir, env = process.env) {
   };
 }
 
-module.exports = { loadToken, publicOrigin };
+// What the owner has switched off on the setup page: { off: sources that aren't
+// used at all, hidden: shelves kept off Stremio's home screen }. Only these are
+// stored, so whatever is added later shows up by itself. The file is read every
+// time, because the hosting may run more than one server process.
+function settingsFile(file) {
+  const names = value => (Array.isArray(value) ? value.filter(v => typeof v === 'string') : []);
+  return {
+    get() {
+      try {
+        const { off, hidden } = JSON.parse(fs.readFileSync(file, 'utf8'));
+        return { off: names(off), hidden: names(hidden) };
+      } catch { return { off: [], hidden: [] }; }
+    },
+    save({ off, hidden }) {
+      if (!file) throw new Error('nėra kur išsaugoti');
+      fs.mkdirSync(path.dirname(file), { recursive: true, mode: 0o700 });
+      const tmp = `${file}.${process.pid}.tmp`;
+      fs.writeFileSync(tmp, JSON.stringify({ off, hidden }, null, 2) + '\n');
+      fs.renameSync(tmp, file);
+    },
+  };
+}
+
+module.exports = { loadToken, publicOrigin, settingsFile };

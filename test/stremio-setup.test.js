@@ -3,7 +3,7 @@ const fs = require('node:fs');
 const os = require('node:os');
 const path = require('node:path');
 const { test } = require('node:test');
-const { loadToken, publicOrigin } = require('../stremio-setup');
+const { loadToken, publicOrigin, settingsFile } = require('../stremio-setup');
 
 function site(t) {
   const home = fs.mkdtempSync(path.join(os.tmpdir(), 'stremio-setup-'));
@@ -28,6 +28,21 @@ test('the generated token survives restarts and new Hostinger builds', t => {
   fs.rmSync(path.join(root, 'hbuilds'), { recursive: true });
   assert.equal(loadToken(build(2), {}).token, first.token);
   assert.deepEqual(fs.readdirSync(first.dir), ['stremio-token']);
+});
+
+test('settings are kept in a file, and without one everything is shown', t => {
+  const { home } = site(t);
+  const file = path.join(home, 'new', 'settings.json');
+  const settings = settingsFile(file);
+  assert.deepEqual(settings.get(), { off: [], hidden: [] });
+  settings.save({ off: ['eight'], hidden: ['movie:nauji-top'] });
+  assert.deepEqual(settingsFile(file).get(), { off: ['eight'], hidden: ['movie:nauji-top'] });
+  assert.deepEqual(fs.readdirSync(path.dirname(file)), ['settings.json']);
+  for (const damaged of ['', 'null', '{"off":"eight","hidden":[1]}']) {
+    fs.writeFileSync(file, damaged);
+    assert.deepEqual(settings.get(), { off: [], hidden: [] });
+  }
+  assert.throws(() => settingsFile('').save({ off: [], hidden: [] }));
 });
 
 test('outside Hostinger the token is kept in data/, and a damaged file is replaced', t => {

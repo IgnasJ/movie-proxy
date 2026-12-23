@@ -14,6 +14,15 @@ Nustatyti nieko nereikia. Įkėlus naują versiją į serverį:
 
 „Stremio“ įsimena priedo aprašą, todėl naujos lentynos ir serialai atsiranda tik atnaujinus priedą. Skiltyje **Addons** (**Priedai**) atverk „Filmai lietuviškai“ ir paspausk **Upgrade** (**Atnaujinti**). Priedo nepašalink: atnaujintas jis lieka toje pačioje eilės vietoje.
 
+### Ką rodyti
+
+Svetainės puslapyje `/stremio-setup` yra skyrius **Ką rodyti**. Jį atidaro ir mygtukas **Configure** prie priedo „Stremio“ programoje.
+
+- **Šaltiniai.** Išjungto šaltinio priedas nebenaudoja nei lentynose, nei paieškoje, nei prie filmų. Tai pravartu, kai šaltinis nebeveikia: jo nebereikia laukti.
+- **Lentynos pradžios lange.** Nepažymėta lentyna dingsta iš pradžios lango, bet lieka skiltyje **Discover** (**Atrasti**).
+
+Išsaugojęs pakeitimus, atnaujink priedą, kaip aprašyta aukščiau, ir „Stremio“ paleisk iš naujo. Nustatymai laikomi faile `stremio-settings.json` šalia rakto, todėl po diegimo išlieka.
+
 ### Kad lietuviški šaltiniai būtų pirmi
 
 „Stremio“ šaltinius rodo priedų diegimo tvarka, o priedas savo vietos sąraše pasirinkti negali. Todėl „Torrentio“ reikia įdiegti vėliau:
