@@ -28,14 +28,14 @@ function parseOwn(id) {
 // every result would come up twice.
 const catalogsOf = sources => [
   { type: 'movie', id: 'filmai-lt', name: 'Filmai lietuviškai', extra: [{ name: 'search' }, { name: 'skip' }] },
-  { type: 'series', id: 'serialai-lt', name: 'Serialai lietuviškai', extra: [{ name: 'search', isRequired: true }] },
+  { type: 'series', id: 'serialai-lt', name: 'Serialai lietuviškai', extra: [{ name: 'search' }, { name: 'skip' }] },
   ...Object.keys(KIND).flatMap(type => Object.entries(sources).map(([source, { name }]) =>
     ({ type, id: 'nauji-' + source, name, extra: [{ name: 'skip' }] }))),
 ];
 
 const manifest = (origin, sources) => ({
   id: 'lt.movieproxy.filmai',
-  version: '1.1.0',
+  version: '1.2.0',
   name: 'Filmai lietuviškai',
   description: 'Lietuviškai įgarsinti filmai ir serialai iš „8filmai“ ir „TOPfilmai“.',
   logo: origin + '/apple-touch-icon.png',

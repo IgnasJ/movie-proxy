@@ -37,7 +37,7 @@ Mokamą „Stremio“ planą turinčios paskyros eilę gali keisti ir be perdieg
 - Rodomi filmai ir serialai, kurių kalba šaltinyje nurodyta kaip lietuvių. Garso takelis atskirai netikrinamas. Jei „8filmai“ serialo kalbos nenurodo, prie serijos rašoma „Kalba šaltinyje nenurodyta“.
 - „8filmai“ ir „TOPfilmai“ turi atskiras filmų ir serialų lentynas, kurių eilė tokia pati kaip šaltinyje: naujausi įkėlimai viršuje. Prie serialo rašomas naujausias įkeltas sezonas.
 - Visą šaltinio katalogą gali vartyti iki galo. Prie lentynos paspausk **See All** (**Žiūrėti visus**) arba skiltyje **Discover** (**Atrasti**) pasirink filmus ar serialus ir katalogą „8filmai“ arba „TOPfilmai“. Slenkant žemyn, kiti puslapiai įkeliami automatiškai.
-- Bendroje lentynoje „Filmai lietuviškai“ ir paieškoje tas pats filmas iš abiejų šaltinių rodomas vieną kartą, o jį atvėrus matomi abu šaltiniai.
+- Bendrose lentynose „Filmai lietuviškai“ ir „Serialai lietuviškai“ bei paieškoje tas pats filmas ar serialas iš abiejų šaltinių rodomas vieną kartą, o jį atvėrus matomi abu šaltiniai.
 - Pavadinimai, kurių nepavyksta patikimai susieti su IMDb, rodomi su šaltinio aprašymu ir serijų sąrašu. Prie jų „Torrentio“ šaltinių nebūna.
 - Kiekvienas serialo sezonas šaltiniuose yra atskiras puslapis. Jis atpažįstamas pagal TMDB numerį plakato faile, o kitaip pagal pavadinimą ir metus. Su `TMDB_API_KEY` atpažįstama daugiau ne angliškų serialų.
 - Kai kurių serialų serijos lietuviškai sukarpytos arba sunumeruotos kitaip nei IMDb. Tada prie serijos siūlomos ją apytiksliai atitinkančios šaltinio serijos su šaltinio numeriais, pavyzdžiui, „1 sezonas, 35 serija“.

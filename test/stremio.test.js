@@ -440,6 +440,12 @@ test('each source has its own shelves in its own order, with nothing left out', 
   assert.deepEqual(await shelf('series/nauji-eight'),
     [[showId, 'Diplomatė (3 sezonas)'], ['filmailt:eight:diplomate-9-sezonas', 'Diplomatė (9 sezonas)']]);
   assert.deepEqual(await shelf('series/nauji-top'), []);
+  // the shared shelf shows a series that both sources have only once
+  const other = season(3, 2025, { title: 'Kitas serialas 1 sezonas', slug: 'kitas-1-sezonas', original: '' });
+  sources.top.cards = [topFilm, season(3, 2025, { slug: 'serialas-diplomate-3-sezonas', original: 'The Diplomat' }), other];
+  assert.deepEqual((await shelf('series/serialai-lt')).map(m => m[1]),
+    ['Diplomatė (3 sezonas)', 'Diplomatė (9 sezonas)', 'Kitas serialas (1 sezonas)']);
+  sources.top.cards = [topFilm];
   assert.deepEqual((await shelf('series/serialai-lt/search=diplomate')).map(m => m[1]), ['Diplomatė', 'Diplomatė (9 sezonas)']);
   assert.deepEqual((await json('catalog/movie/nauji-eight/skip=2.json')).metas, []);
 });

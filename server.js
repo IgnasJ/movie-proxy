@@ -2118,7 +2118,7 @@ app.get('/stremio-setup', (req, res) => {
       </ol>
       <h2>Kaip naudotis</h2>
       <ul>
-        <li>Pradžios lange ir skiltyje <b>Discover</b> atsiras bendra lentyna „Filmai lietuviškai“ ir atskiros „8filmai“ bei „TOPfilmai“ filmų ir serialų lentynos. Jose naujausi įkėlimai yra viršuje.</li>
+        <li>Pradžios lange ir skiltyje <b>Discover</b> atsiras bendros lentynos „Filmai lietuviškai“ ir „Serialai lietuviškai“ bei atskiros „8filmai“ ir „TOPfilmai“ filmų ir serialų lentynos. Jose naujausi įkėlimai yra viršuje.</li>
         <li>Visą šaltinio katalogą gali vartyti prie lentynos paspaudęs <b>See All</b> (<b>Žiūrėti visus</b>) arba skiltyje <b>Discover</b> (<b>Atrasti</b>) pasirinkęs filmus ar serialus ir katalogą „8filmai“ arba „TOPfilmai“.</li>
         <li>Atvėrus bet kurį filmą ar serialo seriją, šaltinių sąraše „🇱🇹 8filmai“ ir „🇱🇹 TOPfilmai“ rodomi šalia „Torrentio“, jei šaltinis ją turi lietuviškai.</li>
         <li>Paieška ieško abiejuose šaltiniuose, tinka ir lietuviški pavadinimai.</li>
